@@ -10,7 +10,7 @@ import (
 	"strconv"
 )
 
-// Existing subscription/search identities take precedence over filename guesses.
+// A cached or explicitly bound identity can be used while providers are offline.
 func (a *API) resolveOrganizeMedia(ctx context.Context, m download.MediaContext, f pan115.File) (download.MediaContext, error) {
 	if !organize.IsVideo(f.Name) {
 		return m, nil
@@ -36,33 +36,48 @@ func (a *API) resolveOrganizeMedia(ctx context.Context, m download.MediaContext,
 	if year > 0 {
 		q.Year = strconv.Itoa(year)
 	}
-	result, e := a.discoveryService().Discover(ctx, "tmdb", q)
-	if e != nil {
-		return m, fmt.Errorf("TMDB 识别暂不可用，请检查 TMDB 设置")
+	sources := []string{"tmdb"}
+	if kind != "movie" {
+		sources = append(sources, "bangumi")
 	}
-	matches := []download.MediaContext{}
-	for _, item := range result.Items {
-		if organize.NormalTitle(item.Title) != organize.NormalTitle(title) && organize.NormalTitle(item.OriginalTitle) != organize.NormalTitle(title) {
+	var lastErr error
+	for _, source := range sources {
+		query := q
+		if source == "bangumi" {
+			query.MediaType = "anime"
+			query.Year = ""
+		}
+		page, err := a.discoveryService().Discover(ctx, source, query)
+		if err != nil {
+			lastErr = err
 			continue
 		}
-		if year > 0 && (item.Year == nil || *item.Year != year) {
-			continue
+		var matches []download.MediaContext
+		for _, item := range page.Items {
+			if organize.NormalTitle(item.Title) != organize.NormalTitle(title) && organize.NormalTitle(item.OriginalTitle) != organize.NormalTitle(title) {
+				continue
+			}
+			if year != 0 && (item.Year == nil || *item.Year != year) {
+				continue
+			}
+			candidate := m
+			candidate.Title, candidate.Type, candidate.Provider, candidate.ProviderID = item.Title, kind, source, item.ProviderID
+			if item.Year != nil {
+				candidate.Year = *item.Year
+			}
+			if source == "bangumi" {
+				candidate.Type = "anime"
+				candidate.BangumiID = item.ProviderID
+			}
+			matches = append(matches, candidate)
 		}
-		candidate := m
-		candidate.Type = kind
-		candidate.Title = item.Title
-		candidate.Provider = "tmdb"
-		candidate.ProviderID = item.ProviderID
-		if item.Year != nil {
-			candidate.Year = *item.Year
+		if len(matches) == 1 {
+			return matches[0], nil
 		}
-		matches = append(matches, candidate)
+		if len(matches) > 1 {
+			return m, fmt.Errorf("%s 有多个同名作品：%s", source, title)
+		}
+		lastErr = fmt.Errorf("没有找到匹配的作品：%s", title)
 	}
-	if len(matches) != 1 {
-		return m, fmt.Errorf("TMDB 未找到唯一作品，保留文件等待确认")
-	}
-	if result.Total != nil && *result.Total > len(result.Items) {
-		return m, fmt.Errorf("TMDB 结果超过当前页，请补充作品年份")
-	}
-	return matches[0], nil
+	return m, lastErr
 }

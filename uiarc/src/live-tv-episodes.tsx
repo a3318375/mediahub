@@ -15,7 +15,7 @@ import { requestError, type LiveApi, type TVFiles } from './live-api';
 import { SectionHeading, Status } from './ui';
 
 const label = (season: number, episode: number) => `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-const jobLabels: Record<string, string> = { downloading: '正在获取新资源', deleting: '新文件已到位，清理旧文件', completed: '替换完成', failed: '替换失败' };
+const jobLabels: Record<string, string> = { downloading: '正在获取新资源', deleting: '新文件已到位，清理旧文件', completed: '新资源已下载', failed: '替换失败' };
 const reference = (item: TV, season: number, episode: number): DownloadReference => ({ source: 'tv_subscription', sourceId: item.id,
   media: { type: 'tv', title: item.title, provider: 'tmdb', providerId: item.tmdbId, season, episodes: [episode] } });
 
@@ -102,7 +102,7 @@ export function LiveTVEpisodes({ api, tmdbId, notify }: { api: LiveApi; tmdbId: 
           </div>
           <div className="tv-episode-actions">
             {resource && !episodeFiles.length && <Button size="sm" variant="ghost" onClick={() => setDownload({ item, season: s, episode: ep.number, resource })}>下载 / 转存</Button>}
-            <Button size="sm" variant="secondary" disabled={!state || Boolean(updating) || job?.state === 'failed'} onClick={() => setReplace({ item, season: s, episode: ep.number })}>{updating ? '替换中…' : '替换资源'}</Button>
+            <Button size="sm" variant="secondary" disabled={!state || Boolean(updating)} onClick={() => setReplace({ item, season: s, episode: ep.number })}>{updating ? '替换中…' : '替换资源'}</Button>
             {job?.state === 'failed' && <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => {
               setBusy(job.id); void api.retryTVReplacement(item.id, job.id).then(() => setRevision(n => n + 1)).catch(reason => setError(requestError(reason))).finally(() => setBusy(''));
             }}>重试替换</Button>}

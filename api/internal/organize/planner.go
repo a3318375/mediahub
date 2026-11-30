@@ -4,14 +4,15 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
+	"sort"
 	"strings"
 
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
 )
 
-// Lookup must return verified download artifacts or an explicit manual binding.
-// A filename or a nonzero size alone never proves that a download is finished.
+// Lookup supplies cached metadata for a file found on the drive.
 type Lookup func(context.Context, pan115.File) (Binding, error)
 
 func Preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup) (Plan, error) {
@@ -52,8 +53,8 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 	// A source inside any target could consume already organized media.
 	ancestor := source
 	seen := map[string]bool{}
-	for depth := 0; ancestor.ParentID != "" && ancestor.ParentID != "0"; depth++ {
-		if depth >= 32 || seen[ancestor.ID] {
+	for ancestor.ParentID != "" && ancestor.ParentID != "0" {
+		if seen[ancestor.ID] {
 			return p, fmt.Errorf("目录层级异常")
 		}
 		seen[ancestor.ID] = true
@@ -67,13 +68,14 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 	}
 	files := []pan115.File{}
 	visited := map[string]bool{}
-	var scan func(string, int) error
-	scan = func(id string, depth int) error {
+	parentTitles := map[string]string{}
+	var scan func(string) error
+	scan = func(id string) error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		if depth > 8 || visited[id] {
-			return fmt.Errorf("扫描目录层级过深或重复")
+		if visited[id] {
+			return fmt.Errorf("扫描目录重复")
 		}
 		visited[id] = true
 		list, e := g.ListFiles(id)
@@ -85,17 +87,21 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 				return fmt.Errorf("115 文件父目录不匹配")
 			}
 			if f.Directory {
-				if r.Recursive && !targets[f.ID] && !skipDirectory(f.Name) {
-					if e = scan(f.ID, depth+1); e != nil {
-						return e
+				if r.Recursive && !targets[f.ID] && !legacyReplacementDir.MatchString(f.Name) {
+					parentTitles[f.ID] = f.Name
+					if nonTitleFolder.MatchString(f.Name) {
+						parentTitles[f.ID] = parentTitles[id]
+					}
+					if e = scan(f.ID); e != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						p.Issues = append(p.Issues, Issue{f, "source", e.Error()})
 					}
 				}
 				continue
 			}
 			files = append(files, f)
-			if len(files) > 2000 {
-				return fmt.Errorf("扫描超过 2000 个文件，请缩小规则范围")
-			}
 		}
 		return nil
 	}
@@ -169,7 +175,7 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 					}
 					parents[id] = parent
 				}
-				if !parent.Directory || skipDirectory(parent.Name) {
+				if !parent.Directory {
 					break
 				}
 				id = parent.ParentID
@@ -180,7 +186,7 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 				p.Issues = append(p.Issues, Issue{f, "scope", "文件不在此规则的未整理目录内，或位于目标/排除目录"})
 			}
 		}
-	} else if err = scan(r.SourceID, 0); err != nil {
+	} else if err = scan(r.SourceID); err != nil {
 		return p, err
 	}
 	issue := func(f pan115.File, code, message string) { p.Issues = append(p.Issues, Issue{f, code, message}) }
@@ -195,19 +201,15 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 		}
 		b := Binding{}
 		if lookup != nil {
-			b, err = lookup(ctx, f)
+			query := f
+			if title, _, _ := Guess(f.Name, "auto"); title == "" && parentTitles[f.ParentID] != "" {
+				query.Name = parentTitles[f.ParentID] + " " + f.Name
+			}
+			b, err = lookup(ctx, query)
 			if err != nil {
 				issue(f, "binding", err.Error())
 				continue
 			}
-		}
-		if b.Size != 0 && (b.Size != f.Size || b.SHA1 != "" && !strings.EqualFold(b.SHA1, f.SHA1)) {
-			issue(f, "changed", "文件与已记录下载产物不同")
-			continue
-		}
-		if !b.Ready && !r.AllowExisting {
-			issue(f, "not_ready", "没有完成下载记录，需明确确认历史文件已就绪")
-			continue
 		}
 		m := b.Media
 		if m.Title == "" && r.Binding != nil {
@@ -274,24 +276,6 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 			issue(f, "not_ready", "字幕尚未就绪")
 			continue
 		}
-		if lookup != nil {
-			b, e := lookup(ctx, f)
-			if e != nil {
-				issue(f, "binding", e.Error())
-				continue
-			}
-			if !b.Ready && !r.AllowExisting {
-				issue(f, "not_ready", "字幕没有完成下载记录")
-				continue
-			}
-			if b.Size != 0 && (b.Size != f.Size || b.SHA1 != "" && !strings.EqualFold(b.SHA1, f.SHA1)) {
-				issue(f, "changed", "字幕与下载记录不同")
-				continue
-			}
-		} else if !r.AllowExisting {
-			issue(f, "not_ready", "字幕没有完成下载记录")
-			continue
-		}
 		match := matches[0]
 		a := p.Actions[match.index]
 		a.ID = f.ID
@@ -299,32 +283,29 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 		a.TargetName = strings.TrimSuffix(a.TargetName, path.Ext(a.TargetName)) + match.suffix + path.Ext(f.Name)
 		p.Actions = append(p.Actions, a)
 	}
-	keys := map[string][]int{}
-	for i, a := range p.Actions {
-		key := a.TargetRootID + "/" + strings.ToLower(strings.Join(a.TargetDirectories, "/")+"/"+a.TargetName)
-		keys[key] = append(keys[key], i)
-	}
-	for _, indices := range keys {
-		if len(indices) > 1 {
-			for _, i := range indices {
-				p.Actions[i].State = "conflict"
-				p.Actions[i].Error = "多个来源文件对应同一目标，需人工选择"
-			}
+	// If the inbox itself contains multiple versions, install them in upload
+	// order, so the newest remains. Numeric 115 IDs break timestamp ties.
+	sort.SliceStable(p.Actions, func(i, j int) bool {
+		a, b := p.Actions[i].Source, p.Actions[j].Source
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt < b.CreatedAt
 		}
-	}
+		if len(a.ID) != len(b.ID) {
+			return len(a.ID) < len(b.ID)
+		}
+		return a.ID < b.ID
+	})
 	return p, nil
 }
 
-func skipDirectory(name string) bool {
-	switch strings.ToLower(name) {
-	case "bdmv", "video_ts", "extras", "trailers", "sample", "samples", "tmp":
-		return true
-	}
-	return false
-}
+var nonTitleFolder = regexp.MustCompile(`(?i)^(?:Season[ _.-]*[0-9]+|S[0-9]+|第[0-9一二三四五六七八九十]+季|mediahub-[a-f0-9]+|电影|电视剧|动漫|节目|待识别)$`)
+
+// Older single-episode replacements may still have staged files in tmp/tv-<id>.
+var legacyReplacementDir = regexp.MustCompile(`^tv-[0-9a-f]{24}$`)
+
 func incomplete(name string) bool {
 	n := strings.ToLower(name)
-	return strings.Contains(n, ".part.") || strings.Contains(n, ".tmp.") || strings.HasSuffix(n, ".!qb") || strings.Contains(n, "sample")
+	return strings.Contains(n, ".part.") || strings.Contains(n, ".tmp.") || strings.HasSuffix(n, ".!qb")
 }
 
 // MetadataForArtifact avoids assigning one episode to every file in a batch.

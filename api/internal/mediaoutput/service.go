@@ -17,7 +17,7 @@ type Service struct {
 	Store   Repository
 	Factory download.Factory
 	Resolve MetadataResolver
-	Report  func(string)
+	Report  func(level, message string)
 	mu      sync.Mutex
 	queue   chan string
 }
@@ -94,7 +94,7 @@ func (s *Service) Run(ctx context.Context) {
 			slot := organize.DueSlot(organize.Rule{Enabled: true, Cron: c.Cron}, now)
 			if slot != "" && slot != status.LastSlot {
 				if err = s.trigger("strm", slot); err != nil && s.Report != nil {
-					s.Report(err.Error())
+					s.Report("ERROR", "STRM 调度失败："+err.Error())
 				}
 			}
 		}
@@ -129,9 +129,18 @@ func (s *Service) execute(parent context.Context, kind string) {
 	_ = s.Store.SaveOutputStatus(kind, status)
 	s.Store.NotifyProcessing()
 	if s.Report != nil {
-		s.Report(fmt.Sprintf("%s：完成 %d，跳过 %d，失败 %d%s", map[string]string{"strm": "STRM 生成", "scraping": "刮削"}[kind], status.Completed, status.Skipped, status.Failed, func() string {
+		level := "INFO"
+		if err != nil {
+			level = "ERROR"
+		} else if status.Failed > 0 {
+			level = "WARN"
+		}
+		s.Report(level, fmt.Sprintf("%s：完成 %d，跳过 %d，失败 %d%s", map[string]string{"strm": "STRM 生成", "scraping": "刮削"}[kind], status.Completed, status.Skipped, status.Failed, func() string {
 			if err != nil {
 				return "；" + err.Error()
+			}
+			if len(status.Issues) > 0 {
+				return "；" + status.Issues[0]
 			}
 			return ""
 		}()))

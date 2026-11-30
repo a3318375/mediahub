@@ -40,14 +40,8 @@ func TestDeleteTransferRecord(t *testing.T) {
 	if err = s.SaveDownload(task); err != nil {
 		t.Fatal(err)
 	}
-	if files, err := s.OrganizePending("account"); err != nil || len(files) != 1 {
-		t.Fatalf("pending before deletion: %v, %v", files, err)
-	}
 	if err = s.DeleteDownload(ctx, task.ID); err != nil {
 		t.Fatal(err)
-	}
-	if files, err := s.OrganizePending("account"); err != nil || len(files) != 0 {
-		t.Fatalf("deleted transfer still supplied files to organizer: %v, %v", files, err)
 	}
 	for _, table := range []string{"download_events", "download_references", "download_task_secrets"} {
 		var count int
@@ -78,27 +72,17 @@ func TestDeleteTransferRecord(t *testing.T) {
 	if err = s.SaveDownload(replacement); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.DeleteDownload(ctx, replacement.ID); !errors.Is(err, tv.ErrPendingReplacement) {
-		t.Fatalf("lost transfer before its replacement job was saved: %v", err)
-	}
 	job := tv.Replacement{ID: "job", TaskID: replacement.ID, State: "failed"}
 	if err = s.SaveTVReplacement(sub.ID, job); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.DeleteDownload(ctx, replacement.ID); !errors.Is(err, tv.ErrPendingReplacement) {
-		t.Fatalf("lost retryable replacement: %v", err)
-	}
-	if err = s.DeleteTV(sub.ID); !errors.Is(err, tv.ErrPendingReplacement) {
-		t.Fatalf("lost subscription with unfinished replacement: %v", err)
-	}
-	job.State = "completed"
-	if err = s.SaveTVReplacement(sub.ID, job); err != nil {
+	if err = s.DeleteTV(sub.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = s.GetDownload(replacement.ID); err != nil {
+		t.Fatal("unsubscribe removed history", err)
 	}
 	if err = s.DeleteDownload(ctx, replacement.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DeleteTV(sub.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.GetDownload(next.ID); err != nil {

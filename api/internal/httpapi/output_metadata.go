@@ -28,7 +28,7 @@ func (a *API) outputMetadata(ctx context.Context, m download.MediaContext, file 
 		if err != nil {
 			return out, err
 		}
-		source, id = m.Provider, m.ProviderID
+		source, id, kind = m.Provider, m.ProviderID, m.Type
 	}
 	if source == "tmdb" && kind != "movie" {
 		kind = "tv"

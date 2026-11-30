@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"mediahub/internal/download"
+	"mediahub/internal/mediaoutput"
 	"mediahub/internal/organize"
 	"mediahub/internal/pan115"
+	"strings"
 	"time"
 )
 
@@ -34,37 +36,26 @@ func (s *Store) SimpleOrganizeRule() (organize.Rule, error) {
 	return r, e
 }
 func (s *Store) DownloadLibrary() (download.LibraryConfig, error) {
-	r, e := s.SimpleOrganizeRule()
-	if errors.Is(e, organize.ErrNotFound) {
+	values, _, err := s.ReadSettings("115")
+	if err != nil {
+		return download.LibraryConfig{}, err
+	}
+	root, _ := values["115.downloadDirectory"].(string)
+	if root = strings.TrimSpace(root); root != "" {
+		cookie, err := s.ReadSecret("115", "115.cookie")
+		if err != nil {
+			return download.LibraryConfig{}, err
+		}
+		account, err := pan115.AccountID(cookie)
+		return download.LibraryConfig{AccountID: account, SourceID: root}, err
+	}
+	rule, err := s.SimpleOrganizeRule()
+	if errors.Is(err, organize.ErrNotFound) {
 		return download.LibraryConfig{}, nil
 	}
-	return download.LibraryConfig{AccountID: r.AccountID, SourceID: r.SourceID}, e
+	return download.LibraryConfig{AccountID: rule.AccountID, SourceID: rule.SourceID}, err
 }
 
-// Cancelled local monitoring does not prove that an already submitted remote job stopped.
-func (s *Store) OrganizeUnfinished(account string) ([]download.Task, error) {
-	rows, e := s.db.Query(`SELECT data FROM download_tasks WHERE account_id=? AND (state NOT IN ('completed','failed','cancelled') OR (state='cancelled' AND COALESCE(json_extract(data,'$.submissionStartedAt'),'')!='')) LIMIT 201`, account)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	out := []download.Task{}
-	for rows.Next() {
-		var raw string
-		var task download.Task
-		if e = rows.Scan(&raw); e != nil {
-			return nil, e
-		}
-		if e = json.Unmarshal([]byte(raw), &task); e != nil {
-			return nil, e
-		}
-		out = append(out, task)
-	}
-	if len(out) > 200 {
-		return nil, fmt.Errorf("未确认远端完成的下载超过 200 条，请先核对下载记录")
-	}
-	return out, rows.Err()
-}
 func (s *Store) OrganizeRules() ([]organize.Rule, error) {
 	rows, e := s.db.Query(`SELECT data FROM organize_rules ORDER BY id`)
 	if e != nil {
@@ -177,7 +168,15 @@ func (s *Store) OrganizePlans(active bool) ([]organize.Plan, error) {
 		query += ` WHERE state='running'`
 	}
 	query += ` ORDER BY rowid DESC LIMIT 100`
-	rows, e := s.db.Query(query)
+	return s.readPlans(query)
+}
+func (s *Store) InterruptedInstalls(rule string) ([]organize.Plan, error) {
+	return s.readPlans(`SELECT data,revision FROM organize_plans WHERE rule_id=? AND state='paused' AND EXISTS (
+        SELECT 1 FROM json_each(data,'$.actions') WHERE json_extract(value,'$.state')='installing'
+    ) ORDER BY rowid`, rule)
+}
+func (s *Store) readPlans(query string, args ...any) ([]organize.Plan, error) {
+	rows, e := s.db.Query(query, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -194,7 +193,12 @@ func (s *Store) OrganizePlans(active bool) ([]organize.Plan, error) {
 }
 func (s *Store) SaveOrganizePlan(p organize.Plan) error {
 	defer s.NotifyProcessing()
-	previous, e := s.OrganizePlan(p.ID)
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	previous, e := scanOrganize(tx.QueryRow(`SELECT data,revision FROM organize_plans WHERE id=?`, p.ID))
 	if e != nil {
 		return e
 	}
@@ -203,27 +207,36 @@ func (s *Store) SaveOrganizePlan(p organize.Plan) error {
 	if e != nil {
 		return e
 	}
-	result, e := s.db.Exec(`UPDATE organize_plans SET data=?,state=?,revision=revision+1 WHERE id=? AND revision=?`, string(raw), p.State, p.ID, p.Revision)
+	result, e := tx.Exec(`UPDATE organize_plans SET data=?,state=?,revision=revision+1 WHERE id=? AND revision=?`, string(raw), p.State, p.ID, p.Revision)
 	if e != nil {
 		return e
 	}
 	n, e := result.RowsAffected()
-	if e == nil && n != 1 {
+	if e != nil {
+		return e
+	}
+	if n != 1 {
 		return organize.ErrConflict
 	}
-	if e == nil {
-		if previous.State != p.State {
-			if level, message := organizeStateLog(p); message != "" {
-				_ = s.RecordLog("整理", level, message)
-			}
-		}
-		for i, action := range p.Actions {
-			if action.State == "completed" && (i >= len(previous.Actions) || previous.Actions[i].State != "completed") {
-				_ = s.RecordLog("整理", "INFO", "整理文件完成："+action.Source.Name+" → "+action.TargetName)
+	if previous.State != p.State {
+		if level, message := organizeStateLog(p); message != "" {
+			if e = recordBusinessLog(tx, "整理", level, message); e != nil {
+				return e
 			}
 		}
 	}
-	return e
+	for i, action := range p.Actions {
+		if action.State == "completed" && (i >= len(previous.Actions) || previous.Actions[i].State != "completed") {
+			msg := "整理文件完成：" + action.Source.Name + " → " + action.TargetName
+			for _, old := range action.Replaced {
+				msg += fmt.Sprintf("；新替旧：%s (ID %s，%d 字节) → %s (ID %s，%d 字节)", old.Name, old.ID, old.Size, action.TargetName, action.ID, action.Source.Size)
+			}
+			if e = recordBusinessLog(tx, "整理", "INFO", msg); e != nil {
+				return e
+			}
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) OrganizeRan(id, date string) (bool, error) {
 	var count int
@@ -243,79 +256,68 @@ func (s *Store) BindOrganizeFile(account string, f pan115.File, b organize.Bindi
 	if e != nil {
 		return e
 	}
-	tx, e := s.db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if _, e = tx.Exec(`INSERT INTO organize_bindings(account_id,file_id,data) VALUES(?,?,?) ON CONFLICT(account_id,file_id) DO UPDATE SET data=excluded.data`, account, f.ID, string(raw)); e != nil {
-		return e
-	}
-	// Binding changes invalidate old plans, including plans with a manual rule binding.
-	if _, e = tx.Exec(`UPDATE organize_rules SET data=json_set(data,'$.version',json_extract(data,'$.version')+1) WHERE json_extract(data,'$.accountId')=?`, account); e != nil {
-		return e
-	}
-	return tx.Commit()
+	_, e = s.db.Exec(`INSERT INTO organize_bindings(account_id,file_id,data) VALUES(?,?,?) ON CONFLICT(account_id,file_id) DO UPDATE SET data=excluded.data`, account, f.ID, string(raw))
+	return e
 }
+
+// Load scraped identities once per scan. Episode-specific fields only apply to the same file.
 func (s *Store) OrganizeLookup(account string) organize.Lookup {
-	return func(ctx context.Context, f pan115.File) (organize.Binding, error) {
-		var b organize.Binding
-		var raw string
-		e := s.db.QueryRowContext(ctx, `SELECT data FROM organize_bindings WHERE account_id=? AND file_id=?`, account, f.ID).Scan(&raw)
-		if e == nil {
-			e = json.Unmarshal([]byte(raw), &b)
-			return b, e
-		}
-		if !errors.Is(e, sql.ErrNoRows) {
-			return b, e
-		}
-		// Completed actions are the per-file mapping, including batch episodes.
-		// Prefer them to the original download snapshot for STRM and scraping.
-		e = s.db.QueryRowContext(ctx, `SELECT json_extract(action.value,'$.media'), json_extract(action.value,'$.source.size'), COALESCE(json_extract(action.value,'$.source.sha1'),'')
-			FROM organize_plans p, json_each(p.data,'$.actions') action
-			WHERE json_extract(p.data,'$.rule.accountId')=? AND json_extract(action.value,'$.id')=?
-			AND json_extract(action.value,'$.state')='completed'
-			ORDER BY p.rowid DESC LIMIT 1`, account, f.ID).Scan(&raw, &b.Size, &b.SHA1)
-		if e == nil {
-			b.Ready = true
-			e = json.Unmarshal([]byte(raw), &b.Media)
-			return b, e
-		}
-		if !errors.Is(e, sql.ErrNoRows) {
-			return b, e
-		}
-		rows, e := s.db.QueryContext(ctx, `SELECT id FROM download_tasks WHERE account_id=? AND EXISTS(SELECT 1 FROM json_each(download_tasks.data,'$.artifacts') WHERE json_extract(value,'$.id')=?)`, account, f.ID)
-		if e != nil {
-			return b, e
-		}
-		ids := []string{}
+	byFile := map[string]organize.Binding{}
+	byTitle := map[string]map[string]download.MediaContext{}
+	rows, err := s.db.Query(`SELECT file_id, data FROM organize_bindings WHERE account_id=?`, account)
+	if err == nil {
 		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
-				rows.Close()
-				return b, e
+			var id, raw string
+			var b organize.Binding
+			if err = rows.Scan(&id, &raw); err != nil {
+				break
 			}
-			ids = append(ids, id)
+			if err = json.Unmarshal([]byte(raw), &b); err != nil {
+				break
+			}
+			byFile[id] = b
 		}
-		e = rows.Err()
+		if err == nil {
+			err = rows.Err()
+		}
 		rows.Close()
-		if e != nil {
-			return b, e
+	}
+	if err == nil {
+		var cached []mediaoutput.Output
+		cached, err = s.Outputs(account)
+		for _, o := range cached {
+			if !o.Scraped || o.Media.Title == "" {
+				continue
+			}
+			if _, ok := byFile[o.File.ID]; !ok {
+				byFile[o.File.ID] = organize.Binding{Media: o.Media, Ready: true}
+			}
+			key := organize.NormalTitle(o.Media.Title)
+			if byTitle[key] == nil {
+				byTitle[key] = map[string]download.MediaContext{}
+			}
+			identity := fmt.Sprintf("%s/%s/%s/%s/%d", o.Media.Type, o.Media.Provider, o.Media.ProviderID, o.Media.BangumiID, o.Media.Year)
+			byTitle[key][identity] = o.Media
 		}
-		for _, id := range ids {
-			task, e := s.GetDownload(id)
-			if e != nil {
-				return b, e
-			}
-			next, e := organize.MetadataForArtifact(task, f)
-			if e != nil {
-				return b, e
-			}
-			if b.Ready {
-				return b, fmt.Errorf("文件对应多个下载记录，请手动绑定")
-			}
-			b = next
+	}
+	return func(ctx context.Context, f pan115.File) (organize.Binding, error) {
+		if err != nil {
+			return organize.Binding{}, err
 		}
-		return b, nil
+		if b, ok := byFile[f.ID]; ok {
+			return b, nil
+		}
+		title, kind, year := organize.Guess(f.Name, "auto")
+		var found download.MediaContext
+		for _, m := range byTitle[organize.NormalTitle(title)] {
+			if (m.Type == "movie") != (kind == "movie") || year != 0 && year != m.Year {
+				continue
+			}
+			if found.Title != "" && (found.Provider != m.Provider || found.ProviderID != m.ProviderID || found.Year != m.Year || found.BangumiID != m.BangumiID) {
+				return organize.Binding{}, nil
+			}
+			found = download.MediaContext{Title: m.Title, Year: m.Year, Type: m.Type, Provider: m.Provider, ProviderID: m.ProviderID, BangumiID: m.BangumiID}
+		}
+		return organize.Binding{Media: found}, nil
 	}
 }

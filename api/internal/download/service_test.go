@@ -156,7 +156,7 @@ func TestUncertainSubmitReconcilesAfterRestartWithoutResubmitting(t *testing.T) 
 		t.Fatal(v)
 	}
 }
-func TestReportedCompleteWaitsForFilesAndPersistsArtifacts(t *testing.T) {
+func TestReportedCompleteSurvivesOrganizerMovingFiles(t *testing.T) {
 	db, s, g, _ := setup(t)
 	task := enqueue(t, s)
 	g.tasks = []pan115.RemoteTask{{Hash: hash, Status: 1, Percent: 100, DirectoryID: "100"}}
@@ -167,18 +167,10 @@ func TestReportedCompleteWaitsForFilesAndPersistsArtifacts(t *testing.T) {
 	g.tasks[0].Status = 2
 	g.tasks[0].FileID = "300"
 	tick(t, s)
-	if v := read(t, db, task.ID); v.State != "awaiting_files" {
+	if v := read(t, db, task.ID); v.State != "completed" || v.RootFileID != "300" {
 		t.Fatal(v)
 	}
-	g.files["300"] = pan115.File{ID: "300", ParentID: "100", Directory: true}
-	g.children["300"] = []pan115.File{{ID: "301", ParentID: "300", Name: "episode.mkv", Size: 100}, {ID: "302", ParentID: "300", Name: "episode.ass", Size: 3}}
-	// Completed task disappears from remote list, but its confirmed root ID remains usable.
-	g.tasks = nil
-	tick(t, s)
-	v := read(t, db, task.ID)
-	if v.State != "completed" || len(v.Artifacts) != 2 || v.RootFileID != "300" || v.References[0].Media.BangumiID != "42" {
-		t.Fatal(v)
-	}
+
 }
 func TestAccountChangeAndExistingRemoteDestinationNeverSubmit(t *testing.T) {
 	db, s, g, _ := setup(t)

@@ -11,22 +11,26 @@ export async function lookupResourceMedia(api: Pick<LiveApi, 'discover'>, keywor
   const title = dated ? dated[1].trim() : input;
   const year = dated?.[2];
   const expected = normalizedTitle(title);
-  // Both searches use the discovery service's query cache. A partial response
-  // cannot establish uniqueness across movies and TV.
-  const pages = await Promise.all((['movie', 'tv'] as const).map(mediaType => {
-    const params: Record<string, string> = { source: 'tmdb', mediaType, query: title, page: '1', pageSize: '20' };
-    if (year) params.year = year;
-    return api.discover(params, signal);
-  }));
-  const matches = new Map<string, MediaSummary>();
-  for (const page of pages) {
-    for (const item of page.items) {
-      if (year && item.year !== Number(year)) continue;
-      if (![item.title, item.originalTitle].some(name => name && normalizedTitle(name) === expected)) continue;
-      matches.set(item.mediaId, item);
+  const results = await Promise.all((['movie', 'tv'] as const).map(async mediaType => {
+    const items = new Map<string, MediaSummary>();
+    const seen = new Set<string>();
+    for (let page = 1; ; page++) {
+      const params: Record<string, string> = { source: 'tmdb', mediaType, query: title, page: String(page), pageSize: '20' };
+      if (year) params.year = year;
+      const result = await api.discover(params, signal);
+      const previousSize = seen.size;
+      for (const item of result.items) {
+        seen.add(item.mediaId);
+        if (year && item.year !== Number(year)) continue;
+        if ([item.title, item.originalTitle].some(name => name && normalizedTitle(name) === expected)) {
+          items.set(item.mediaId, item);
+        }
+      }
+      if (!result.hasMore || items.size > 1) {
+        return { items: [...items.values()], complete: !result.totalCapped && (result.total == null || seen.size >= result.total) };
+      }
+      if (seen.size === previousSize) return { items: [...items.values()], complete: false };
     }
-  }
-  const complete = pages.every(page =>
-    !page.hasMore && !page.totalCapped && (page.total == null || page.items.length >= page.total));
-  return { items: [...matches.values()], complete };
+  }));
+  return { items: results.flatMap(result => result.items), complete: results.every(result => result.complete) };
 }

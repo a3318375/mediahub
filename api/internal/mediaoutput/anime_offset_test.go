@@ -94,7 +94,7 @@ func TestBleachOffsetFromRSSViaDownloadAndOrganizeToOutput(t *testing.T) {
 						t.Fatal(status)
 					}
 					o := repo.outputs[0]
-					if o.Media.Episodes[0] != original-40 || o.Media.OriginalEpisodes[0] != original {
+					if len(o.Media.Episodes) != 1 || o.Media.Episodes[0] != original-40 {
 						t.Fatal(o.Media)
 					}
 					wantPath := filepath.Join(config.OutputDir, strings.TrimSuffix(a.TargetName, ".mp4")+".strm")
@@ -139,4 +139,35 @@ func (g offsetFiles) ListFiles(id string) ([]pan115.File, error) {
 		return []pan115.File{g.file}, nil
 	}
 	return nil, nil
+}
+
+func TestSTRMUpdatesOnReplacementWithoutEpisodeMetadata(t *testing.T) {
+	repo := &offsetOutputStore{}
+	file := pan115.File{ID: "81", ParentID: "10", Name: "Show.S01E01E02.mkv", Size: 100}
+	svc := New(repo, func(context.Context, string) (pan115.Gateway, error) { return offsetFiles{file: file}, nil })
+	c := Config{SourceID: "10", OutputDir: t.TempDir(), BaseURL: "http://example.org"}
+	for _, id := range []string{"81", "82"} {
+		file.ID = id
+		status := Status{}
+		if err := svc.generate(context.Background(), c, &status); err != nil || status.Completed != 1 || status.Failed != 0 {
+			t.Fatal(status, err)
+		}
+		b, err := os.ReadFile(filepath.Join(c.OutputDir, "Show.S01E01E02.strm"))
+		if err != nil || !strings.Contains(string(b), "/"+id+"?token=") {
+			t.Fatal(string(b), err)
+		}
+	}
+}
+
+func TestSTRMNamesPreserveBothContainersAndExistingOwner(t *testing.T) {
+	dir := t.TempDir()
+	mp4 := pan115.File{ID: "9", Name: "Show.mp4"}
+	mkv := pan115.File{ID: "3", Name: "Show.mkv"}
+	previous := map[string]Output{filepath.Join(dir, "Show.strm"): {File: mp4}}
+	for _, files := range [][]pan115.File{{mp4, mkv}, {mkv, mp4}} {
+		names := strmNames(files, dir, previous)
+		if names[mp4.ID] != "Show.strm" || names[mkv.ID] != "Show.mkv.strm" {
+			t.Fatal(names)
+		}
+	}
 }

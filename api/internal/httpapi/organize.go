@@ -118,20 +118,6 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 			organizeFailure(c, e)
 			return
 		}
-		legacy, e := a.store.OrganizeRules()
-		if e != nil {
-			organizeFailure(c, e)
-			return
-		}
-		for _, rule := range legacy {
-			if !rule.Simple && rule.Enabled {
-				rule.Enabled = false
-				if _, e = a.store.SaveOrganizeRule(rule); e != nil {
-					organizeFailure(c, e)
-					return
-				}
-			}
-		}
 		saved.Cron = organize.CronExpression(saved)
 		c.JSON(200, saved)
 	})

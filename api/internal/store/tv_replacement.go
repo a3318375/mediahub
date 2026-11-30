@@ -2,7 +2,6 @@ package store
 
 import (
 	"encoding/json"
-	"fmt"
 	"mediahub/internal/download"
 	"mediahub/internal/organize"
 	"mediahub/internal/tv"
@@ -73,9 +72,7 @@ func (s *Store) SaveTVReplacement(id string, job tv.Replacement) error {
 			found = true
 			break
 		}
-		if old.Season == job.Season && old.Episode == job.Episode && old.State != "completed" {
-			return fmt.Errorf("这一集已有替换任务，请先处理现有任务")
-		}
+
 	}
 	if !found {
 		sub.Replacements = append(sub.Replacements, job)

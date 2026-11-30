@@ -49,11 +49,24 @@ func NormalTitle(s string) string {
 }
 func Guess(name, hint string) (title, kind string, year int) {
 	stem := strings.TrimSuffix(name, path.Ext(name))
+	tags := bracketTags.FindAllString(stem, -1)
+	bracketSeries := bracketEpisode.MatchString(stem)
 	stem = bracketTags.ReplaceAllString(stem, "")
+	if strings.TrimSpace(stem) == "" && bracketSeries {
+		// Common fansub format: [group][work][episode][encoding].
+		for i, tag := range tags {
+			if bracketEpisode.MatchString(tag) {
+				if i > 0 {
+					stem = strings.Trim(tags[i-1], "[]")
+				}
+				break
+			}
+		}
+	}
 	kind = hint
 	if kind == "auto" {
 		kind = "movie"
-		if tvNumber.MatchString(stem) || episodeNumber.MatchString(stem) {
+		if bracketSeries || tvNumber.MatchString(stem) || episodeNumber.MatchString(stem) {
 			kind = "tv"
 		}
 	}

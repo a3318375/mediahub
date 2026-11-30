@@ -77,3 +77,14 @@ func (g *tracedFiles) DeleteEmptyDirectory(id string) error {
 	done(err, 0)
 	return err
 }
+
+func (g *tracedFiles) DeleteFile(id string) error {
+	remover, ok := g.FileGateway.(interface{ DeleteFile(string) error })
+	if !ok {
+		return fmt.Errorf("115 文件替换不可用")
+	}
+	done := g.begin("淘汰旧版", id)
+	err := remover.DeleteFile(id)
+	done(err, 0)
+	return err
+}

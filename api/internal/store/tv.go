@@ -165,28 +165,7 @@ func (s *Store) UpdateTV(id string, d tv.Draft) (tv.Subscription, error) {
 }
 
 func (s *Store) DeleteTV(id string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var raw []byte
-	if err = tx.QueryRow(`SELECT data FROM tv_subscriptions WHERE id=?`, id).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	var sub tv.Subscription
-	if err = json.Unmarshal(raw, &sub); err != nil {
-		return err
-	}
-	for _, job := range sub.Replacements {
-		if job.State != "completed" {
-			return tv.ErrPendingReplacement
-		}
-	}
-	r, err := tx.Exec(`DELETE FROM tv_subscriptions WHERE id=?`, id)
+	r, err := s.db.Exec(`DELETE FROM tv_subscriptions WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -194,5 +173,5 @@ func (s *Store) DeleteTV(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	return nil
 }

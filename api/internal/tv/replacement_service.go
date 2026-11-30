@@ -2,8 +2,6 @@ package tv
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,7 +17,6 @@ type ReplacementRepository interface {
 	ReadSecret(string, string) (string, error)
 	TVFileHistory(string) ([]download.Task, []organize.Plan, error)
 	SaveTVReplacement(string, Replacement) error
-	SimpleOrganizeRule() (organize.Rule, error)
 	GetDownload(string) (download.Task, error)
 }
 type ReplacementService struct {
@@ -49,33 +46,6 @@ func (s *ReplacementService) Files(sub Subscription) ([]EpisodeFile, error) {
 		return nil, err
 	}
 	return EpisodeFiles(sub, tasks, plans), nil
-}
-
-func ensureReplacementDirectory(g pan115.FileGateway, parent, name string) (string, error) {
-	files, err := g.ListFiles(parent)
-	if err != nil {
-		return "", err
-	}
-	id := ""
-	for _, f := range files {
-		if strings.EqualFold(f.Name, name) {
-			if !f.Directory || id != "" {
-				return "", fmt.Errorf("临时目录名称冲突")
-			}
-			id = f.ID
-		}
-	}
-	if id != "" {
-		return id, nil
-	}
-	f, err := g.CreateDirectory(parent, name)
-	if err != nil {
-		return "", err
-	}
-	if !f.Directory || f.ParentID != parent {
-		return "", fmt.Errorf("临时目录创建结果未确认")
-	}
-	return f.ID, nil
 }
 
 func (s *ReplacementService) gateway(ctx context.Context, account string) (pan115.FileGateway, error) {
@@ -112,20 +82,6 @@ func (s *ReplacementService) Create(ctx context.Context, id string, r ReplaceReq
 	if r.Season < 1 || r.Episode < 1 || r.Season > 100 || r.Episode > 10000 || (sub.Season != 0 && sub.Season != r.Season) {
 		return job, fmt.Errorf("季集参数无效")
 	}
-	known := false
-	for _, ep := range sub.Episodes {
-		if ep.Season == r.Season && ep.Number == r.Episode {
-			known = true
-		}
-	}
-	if !known {
-		return job, fmt.Errorf("该季集不在订阅中")
-	}
-	for _, j := range sub.Replacements {
-		if j.Season == r.Season && j.Episode == r.Episode && j.State != "completed" {
-			return job, fmt.Errorf("这一集已有替换任务，请重试现有任务")
-		}
-	}
 	link, err := download.NormalizeLink(r.Resource.URL, r.Resource.Password)
 	if err != nil {
 		return job, err
@@ -133,126 +89,17 @@ func (s *ReplacementService) Create(ctx context.Context, id string, r ReplaceReq
 	r.Download.Kind = link.Kind
 	r.Download.URL = link.URL
 	r.Download.ReceiveCode = link.ReceiveCode
-	r.Download.DirectoryID = "1"
-	r.Download.WholeShare = false
-	media := download.MediaContext{Type: "tv", Provider: "tmdb", ProviderID: sub.TMDBID, Title: sub.Title, Season: r.Season, Episodes: []int{r.Episode}}
-	r.Download.Reference = download.Reference{Source: "tv_replacement", SourceID: id, Media: media}
-	if _, err = download.Validate(&r.Download); err != nil {
-		return job, err
-	}
-	rule, err := s.Store.SimpleOrganizeRule()
-	if err != nil {
-		return job, fmt.Errorf("请先配置未整理目录和整理目标目录")
-	}
-	g, err := s.gateway(ctx, rule.AccountID)
+	r.Download.Reference = download.Reference{Source: "tv_replacement", SourceID: id, Media: download.MediaContext{Type: "tv", Provider: "tmdb", ProviderID: sub.TMDBID, Title: sub.Title, Season: r.Season, Episodes: []int{r.Episode}}}
+	task, _, err := s.Downloads.EnqueueToLibrary(ctx, r.Download)
 	if err != nil {
 		return job, err
 	}
-	if _, ok := g.(interface{ DeleteFile(string) error }); !ok {
-		return job, fmt.Errorf("115 文件替换不可用")
-	}
-	if link.Kind == "share_transfer" {
-		if len(r.Download.FileIDs) != 1 {
-			return job, fmt.Errorf("替换单集时请选择一个视频文件")
-		}
-		share, ok := g.(pan115.ShareGateway)
-		if !ok {
-			return job, fmt.Errorf("115 分享查询不可用")
-		}
-		_, code, password, e := download.ParseShare(link.URL, link.ReceiveCode)
-		if e != nil {
-			return job, e
-		}
-		dir := r.Download.SourceDirectoryID
-		if dir == "" {
-			dir = "0"
-		}
-		files, e := share.ListShare(code, password, dir)
-		if e != nil {
-			return job, e
-		}
-		valid := false
-		for _, f := range files {
-			if f.ID == r.Download.FileIDs[0] && !f.Directory && organize.IsVideo(f.Name) {
-				valid = true
-			}
-		}
-		if !valid {
-			return job, fmt.Errorf("请选择当前分享目录内的单个视频文件")
-		}
-	}
-	files, err := s.Files(sub)
-	if err != nil {
-		return job, err
-	}
-	for _, f := range files {
-		if f.Season == r.Season && f.Episode == r.Episode {
-			current, e := g.GetFile(f.File.ID)
-			if e != nil {
-				return job, e
-			}
-			if current.Directory || current.Size != f.File.Size || current.ParentID != f.File.ParentID || current.Name != f.File.Name || (f.File.SHA1 != "" && !strings.EqualFold(current.SHA1, f.File.SHA1)) {
-				return job, fmt.Errorf("原文件已变化，请先核对文件与整理记录")
-			}
-			job.OldFiles = append(job.OldFiles, f)
-			job.Organized = job.Organized || f.Organized
-		}
-	}
-	root, err := g.GetFile(rule.SourceID)
-	if err != nil {
-		return job, err
-	}
-	if !root.Directory {
-		return job, fmt.Errorf("未整理目录无效")
-	}
-	b := make([]byte, 12)
-	if _, err = rand.Read(b); err != nil {
-		return job, err
-	}
-	job.ID = hex.EncodeToString(b)
-	job.AccountID = rule.AccountID
-	job.Season = r.Season
-	job.Episode = r.Episode
-	job.Rule = rule
+	job.ID, job.TaskID, job.AccountID = task.ID, task.ID, task.AccountID
+	job.Season, job.Episode = r.Season, r.Episode
 	job.Resource = r.Resource
 	job.Resource.Password = ""
-	job.Resource.URL = link.URL
+	job.Resource.URL = task.URL
 	job.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-	tmp, err := ensureReplacementDirectory(g, root.ID, "tmp")
-	if err != nil {
-		return job, err
-	}
-	work, err := ensureReplacementDirectory(g, tmp, "tv-"+job.ID)
-	if err != nil {
-		return job, err
-	}
-	job.TempID, err = ensureReplacementDirectory(g, work, "new")
-	if err != nil {
-		return job, err
-	}
-	job.OldTempID, err = ensureReplacementDirectory(g, work, "old")
-	if err != nil {
-		return job, err
-	}
-	if !job.Organized {
-		if len(job.OldFiles) > 0 {
-			job.DestinationID = job.OldFiles[0].File.ParentID
-		} else {
-			job.DestinationID, err = s.Downloads.ResolveLibraryDirectory(ctx, "tv")
-			if err != nil {
-				return job, err
-			}
-		}
-	}
-	r.Download.DirectoryID = job.TempID
-	task, created, err := s.Downloads.Enqueue(r.Download)
-	if err != nil {
-		return job, err
-	}
-	if !created || task.AccountID != job.AccountID || task.DirectoryID != job.TempID {
-		return job, fmt.Errorf("该资源已有其他下载任务，请选用不同资源")
-	}
-	job.TaskID = task.ID
 	job.State = "downloading"
 	return job, s.Store.SaveTVReplacement(id, job)
 }
@@ -319,6 +166,22 @@ func (s *ReplacementService) Run(ctx context.Context) {
 }
 
 func (s *ReplacementService) advance(ctx context.Context, sub Subscription, j *Replacement) error {
+	// Current replacement requests use the normal downloader and organizer.
+	// Only pre-existing jobs with a staging directory own unfinished cloud moves.
+	if j.TempID == "" {
+		t, err := s.Store.GetDownload(j.TaskID)
+		if err != nil {
+			return err
+		}
+		switch t.State {
+		case "completed":
+			j.State = "completed"
+			return s.Store.SaveTVReplacement(sub.ID, *j)
+		case "failed", "cancelled":
+			return fmt.Errorf("新资源获取失败：%s", t.Error)
+		}
+		return nil
+	}
 	if err := s.Downloads.TickTask(ctx, j.TaskID); err != nil {
 		return err
 	}

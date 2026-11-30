@@ -87,7 +87,6 @@ type Repository interface {
 	Outputs(string) ([]Output, error)
 	SaveOutput(Output) error
 	OutputToken(Output) string
-	OrganizeLookup(string) organize.Lookup
 	NotifyProcessing()
 }
 type MetadataResolver func(context.Context, download.MediaContext, pan115.File) (Metadata, error)

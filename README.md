@@ -36,9 +36,9 @@
 
 [打开无需后端的演示版](https://a3318375.github.io/mediahub/)。使用示例数据，修改仅保存在浏览器；真实下载、转存、账号与服务连接需自行部署。
 
-演示版与正式版共用 UIArc 界面，通过独立构建模式区分。`uiarc` 目录执行 `npm run build:demo` 输出 `dist-demo/`，可部署到 GitHub Pages 等静态托管；正常 `npm run build` 输出 `dist/`，保持正式登录和后端接口行为。推送前端更新到 `main` 后，Pages 工作流自动更新演示站。首次需在仓库 Settings → Pages 中将 Source 设为 GitHub Actions。
+Docker 正式镜像使用 `web/` 的 shadcn/ui 前端。GitHub Pages 展示 UIArc 离线演示，源码在 `uiarc/`，执行 `npm run build:demo` 后输出到 `dist-demo/`。
 
-[UIArc 前端说明](uiarc/README.md)：正式镜像和线上演示均以 `uiarc/` 为构建入口。UIArc 的组件、工具、接口类型和图标均在本目录内。
+[正式前端说明](web/README.md) · [UIArc 演示说明](uiarc/README.md)
 
 ## Docker 部署
 
@@ -143,8 +143,8 @@ cd mediahub
 
 ```text
 mediahub/
-├── uiarc/                  # React + UIArc 前端，默认发布界面
-├── web/                    # 维护中的 shadcn/ui 前端
+├── uiarc/                  # React + UIArc 前端，Pages 演示
+├── web/                    # shadcn/ui 前端，Docker 正式界面
 ├── api/
 │   ├── cmd/server/          # Go 服务入口
 │   ├── internal/            # API、业务逻辑与 SQLite 存储
@@ -174,11 +174,11 @@ pnpm --dir web dev
 
 PanSou 插件位于 `api/third_party/pansou/plugin/`，接口适配位于 `api/internal/pansoubridge/`，以内嵌方式运行，无需再启动独立服务。修改插件注册后运行 `api/scripts/generate-pansou.ps1`；升级子模块可使用 `api/scripts/update-pansou.ps1`。
 
-本地构建镜像：`docker build -f Dockerfile --build-context uiarc=./uiarc -t mediahub:local ./api`。前端只需要 `uiarc` 构建上下文。推送 `main` 时，提交信息包含 `[build]` 才自动发布镜像，也可在 GitHub Actions 手动触发。后端构建会应用仓库内的 PanSou 集成补丁，包含完整订阅搜索。
+本地构建镜像：`docker build -f Dockerfile --build-context web=./web -t mediahub:local ./api`。前端使用 `web` 构建上下文。推送 `main` 时，提交信息包含 `[build]` 才自动发布镜像，也可在 GitHub Actions 手动触发。后端构建会应用仓库内的 PanSou 集成补丁，包含完整订阅搜索。
 
 ## 致谢
 
-资源搜索基于 [PanSou](https://github.com/fish2018/pansou)，项目通过固定版本的 fork 子模块集成。115 接口适配使用 [115driver](https://github.com/SheltonZhu/115driver)，前端使用 React、Vite 和 UIArc。
+资源搜索基于 [PanSou](https://github.com/fish2018/pansou)，项目通过固定版本的 fork 子模块集成。115 接口适配使用 [115driver](https://github.com/SheltonZhu/115driver)，正式前端使用 React、Vite 和 shadcn/ui。
 
 TMDB、豆瓣与 AniList 图标来自 [Simple Icons](https://simpleicons.org/)，Bangumi 图标来自其[官方客户端仓库](https://github.com/bangumi/Bangumi-iOS)。品牌标识归各自所有。
 

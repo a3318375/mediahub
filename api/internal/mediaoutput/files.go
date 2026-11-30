@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -21,12 +22,14 @@ func SafePath(root string, parts ...string) (string, error) {
 		return "", err
 	}
 	for _, p := range parts {
-		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\:\x00\r\n<>\"|?*") || strings.TrimRight(p, " .") != p {
+		if p == "" || p == "." || p == ".." || strings.ContainsRune(p, 0) || filepath.Base(p) != p || filepath.VolumeName(p) != "" {
 			return "", fmt.Errorf("来源文件名不适用于本地输出")
 		}
-		base := strings.ToUpper(strings.SplitN(p, ".", 2)[0])
-		if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || (len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9') {
-			return "", fmt.Errorf("来源文件名是系统保留名称")
+		if runtime.GOOS == "windows" {
+			base := strings.ToUpper(strings.SplitN(p, ".", 2)[0])
+			if strings.ContainsAny(p, `<>:"/\|?*`) || strings.TrimRight(p, " .") != p || base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || (len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9') {
+				return "", fmt.Errorf("来源文件名不适用于 Windows 输出目录")
+			}
 		}
 	}
 	target := filepath.Join(append([]string{root}, parts...)...)
@@ -84,6 +87,41 @@ func WriteNew(path string, body []byte) (bool, error) {
 		err = closeErr
 	}
 	return err == nil, err
+}
+
+// STRM files mirror the drive. Publish the complete new link atomically when a
+// replacement changes the file ID at an existing path.
+func writeSTRM(name string, body []byte) (bool, error) {
+	old, err := os.ReadFile(name)
+	if err == nil && bytes.Equal(old, body) {
+		return false, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	dir := filepath.Dir(name)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return false, err
+	}
+	f, err := os.CreateTemp(dir, ".strm-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(0644); err == nil {
+		_, err = f.Write(body)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return false, err
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	if err = os.Rename(f.Name(), name); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type uniqueID struct {

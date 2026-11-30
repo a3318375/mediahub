@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"mediahub/internal/pan115"
+	"net/url"
 	"strings"
 )
 
@@ -48,7 +49,7 @@ func (s *Service) ResolveLibraryDirectory(ctx context.Context, kind string) (str
 	if e != nil {
 		return "", e
 	}
-	if account != config.AccountID {
+	if config.AccountID != "" && account != config.AccountID {
 		return "", fmt.Errorf("115 账号已变更，请重新保存目录设置")
 	}
 	g, e := s.Factory(ctx, cookie)
@@ -58,7 +59,31 @@ func (s *Service) ResolveLibraryDirectory(ctx context.Context, kind string) (str
 	if e = g.CheckAccount(); e != nil {
 		return "", pan115.SafeError(e)
 	}
-	root, e := g.GetFile(config.SourceID)
+	id := config.SourceID
+	if link, err := url.Parse(id); err == nil && link.Host != "" {
+		id = link.Query().Get("cid")
+	}
+	if strings.HasPrefix(id, "/") {
+		parts := strings.FieldsFunc(id, func(r rune) bool { return r == '/' })
+		id = "0"
+		for _, part := range parts {
+			files, err := g.ListFiles(id)
+			if err != nil {
+				return "", pan115.SafeError(err)
+			}
+			id = ""
+			for _, file := range files {
+				if file.Directory && file.Name == part {
+					id = file.ID
+					break
+				}
+			}
+			if id == "" {
+				return "", fmt.Errorf("网盘下载目录不存在：%s", config.SourceID)
+			}
+		}
+	}
+	root, e := g.GetFile(id)
 	if e != nil {
 		return "", pan115.SafeError(e)
 	}
@@ -70,7 +95,7 @@ func (s *Service) ResolveLibraryDirectory(ctx context.Context, kind string) (str
 		return "", pan115.SafeError(e)
 	}
 	name := Category(kind)
-	id := ""
+	id = ""
 	for _, f := range list {
 		if strings.EqualFold(f.Name, name) {
 			if !f.Directory || id != "" {

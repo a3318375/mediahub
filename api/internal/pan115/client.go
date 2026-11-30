@@ -74,6 +74,7 @@ type File struct {
 	Size      int64  `json:"size"`
 	SHA1      string `json:"sha1,omitempty"`
 	Directory bool   `json:"directory"`
+	CreatedAt int64  `json:"createdAt,omitempty"`
 }
 type RemoteTask struct {
 	Hash                string
@@ -254,7 +255,11 @@ func parseSubmission(data []byte) (string, error) {
 	return strings.ToLower(r.InfoHash), nil
 }
 func fromFile(f *sdk.File) File {
-	return File{f.FileID, f.ParentID, f.Name, f.Size, f.Sha1, f.IsDirectory}
+	item := File{ID: f.FileID, ParentID: f.ParentID, Name: f.Name, Size: f.Size, SHA1: f.Sha1, Directory: f.IsDirectory}
+	if !f.CreateTime.IsZero() {
+		item.CreatedAt = f.CreateTime.Unix()
+	}
+	return item
 }
 func (c *Client) GetFile(id string) (File, error) {
 	resp, err := c.sdk.NewRequest().SetQueryParam("file_id", id).Get(sdk.ApiFileInfo)
@@ -300,20 +305,21 @@ func (c *Client) ListFiles(directory string) ([]File, error) {
 		return nil, fmt.Errorf("目录 ID 无效")
 	}
 	out := []File{}
-	for offset := int64(0); offset < 10000; offset += 100 {
+	for offset := int64(0); ; {
 		r, err := sdk.GetFiles(c.sdk.NewRequest().ForceContentType("application/json"), directory, sdk.WithLimit(100), sdk.WithOffset(offset))
 		if err != nil {
 			return nil, SafeError(err)
 		}
-		if int64(r.Count) > 10000 {
-			return nil, &Error{"scan_limit", "115 目录超过查询限制", true}
-		}
+
 		for _, f := range r.Files {
 			out = append(out, fromFile((&sdk.File{}).From(&f)))
 		}
-		if offset+100 >= int64(r.Count) {
+		offset += int64(len(r.Files))
+		if offset >= int64(r.Count) {
 			return out, nil
 		}
+		if len(r.Files) == 0 {
+			return nil, fmt.Errorf("115 目录分页返回空页")
+		}
 	}
-	return nil, &Error{"scan_limit", "115 目录超过查询限制", true}
 }

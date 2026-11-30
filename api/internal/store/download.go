@@ -11,7 +11,6 @@ import (
 
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
-	"mediahub/internal/tv"
 )
 
 func scanDownload(row interface{ Scan(...any) error }) (download.Task, error) {
@@ -49,22 +48,20 @@ func (s *Store) CreateDownload(account, hash string, r download.Request) (downlo
 			return download.Task{}, false, err
 		}
 	}
-	manualShare := r.Kind == "share_transfer" && (r.Reference.Source == "media_search" || r.Reference.Source == "manual" || r.Reference.Source == "tv_subscription")
-	query := `SELECT data,revision FROM download_tasks WHERE account_id=? AND resource_id=?`
-	args := []any{account, hash}
-	if r.Kind == "share_transfer" {
-		// Older transfers use the bare share hash. Each new manual attempt also
-		// includes its task ID in the storage key, so history remains intact.
-		query = `SELECT data,revision FROM download_tasks WHERE account_id=? AND (resource_id=? OR resource_id GLOB ?)`
-		args = append(args, hash+"/*", r.DirectoryID)
-		if manualShare {
-			query += ` AND json_extract(data,'$.directoryId')=? AND state NOT IN ('completed','failed','cancelled')`
-		} else {
-			// Keep automatic retries attached to the original task at that destination.
-			query += ` ORDER BY (json_extract(data,'$.directoryId')=?) DESC, created_at, id`
+	manual := r.Reference.Source == "media_search" || r.Reference.Source == "manual" || r.Reference.Source == "tv_subscription" || r.Reference.Source == "tv_replacement"
+	// Read keys from both legacy rows and repeat attempts. An active 115
+	// magnet is shared across destinations; a finished attempt is history.
+	query := `SELECT data,revision FROM download_tasks WHERE account_id=? AND (resource_id=? OR resource_id GLOB ?)`
+	args := []any{account, hash, hash + "/*"}
+	if manual {
+		query += ` AND state NOT IN ('completed','failed','cancelled')`
+		if r.Kind == "share_transfer" {
+			query += ` AND json_extract(data,'$.directoryId')=?`
+			args = append(args, r.DirectoryID)
 		}
-		query += ` LIMIT 1`
 	}
+	query += ` ORDER BY (json_extract(data,'$.directoryId')=?) DESC,created_at,id LIMIT 1`
+	args = append(args, r.DirectoryID)
 	t, err := scanDownload(tx.QueryRow(query, args...))
 	created := false
 	if errors.Is(err, download.ErrNotFound) {
@@ -89,7 +86,7 @@ func (s *Store) CreateDownload(account, hash string, r download.Request) (downlo
 			return t, false, e
 		}
 		storageKey := hash
-		if manualShare {
+		if manual {
 			storageKey += "/" + t.ID
 		}
 		if _, err = tx.Exec(`INSERT INTO download_tasks(id,account_id,resource_id,state,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, t.ID, account, storageKey, t.State, string(data), now, now); err != nil {
@@ -192,21 +189,6 @@ func (s *Store) DeleteDownload(ctx context.Context, id string) error {
 	}
 	if task.Active() {
 		return download.ErrTaskActive
-	}
-	// A replacement needs its transfer through verification and file moves.
-	// Its download reference is saved before the job is attached to the subscription.
-	var pending bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM download_references r JOIN tv_subscriptions s ON s.id=json_extract(r.data,'$.sourceId')
-		WHERE r.task_id=? AND json_extract(r.data,'$.source')='tv_replacement'
-		AND NOT EXISTS (SELECT 1 FROM json_each(s.data,'$.replacements') j
-			WHERE json_extract(j.value,'$.taskId')=r.task_id AND json_extract(j.value,'$.state')='completed')
-	)`, id).Scan(&pending)
-	if err != nil {
-		return err
-	}
-	if pending {
-		return tv.ErrPendingReplacement
 	}
 	// Linked task events, references and secrets cascade. Subscription history
 	// keeps its episode deduplication marker even after the task is forgotten.

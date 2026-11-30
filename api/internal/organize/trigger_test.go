@@ -3,7 +3,7 @@ package organize
 import (
 	"context"
 	"errors"
-	"mediahub/internal/download"
+
 	"testing"
 )
 
@@ -15,14 +15,14 @@ func (triggerRepository) ReadSecret(string, string) (string, error) { return "",
 func (triggerRepository) OrganizeRules() ([]Rule, error) {
 	return []Rule{{ID: "global", Simple: true, Enabled: false}}, nil
 }
-func (triggerRepository) OrganizeRule(string) (Rule, error)                  { return Rule{}, errTriggerPreview }
-func (triggerRepository) OrganizePlans(bool) ([]Plan, error)                 { return nil, nil }
-func (triggerRepository) OrganizePlan(string) (Plan, error)                  { return Plan{}, nil }
-func (triggerRepository) CreateOrganizePlan(p Plan) (Plan, error)            { return p, nil }
-func (triggerRepository) SaveOrganizePlan(Plan) error                        { return nil }
-func (triggerRepository) OrganizeRan(string, string) (bool, error)           { return false, nil }
-func (triggerRepository) OrganizeLookup(string) Lookup                       { return nil }
-func (triggerRepository) OrganizeUnfinished(string) ([]download.Task, error) { return nil, nil }
+func (triggerRepository) OrganizeRule(string) (Rule, error)          { return Rule{}, errTriggerPreview }
+func (triggerRepository) OrganizePlans(bool) ([]Plan, error)         { return nil, nil }
+func (triggerRepository) OrganizePlan(string) (Plan, error)          { return Plan{}, nil }
+func (triggerRepository) CreateOrganizePlan(p Plan) (Plan, error)    { return p, nil }
+func (triggerRepository) SaveOrganizePlan(Plan) error                { return nil }
+func (triggerRepository) OrganizeRan(string, string) (bool, error)   { return false, nil }
+func (triggerRepository) OrganizeLookup(string) Lookup               { return nil }
+func (triggerRepository) InterruptedInstalls(string) ([]Plan, error) { return nil, nil }
 
 func TestProcessingTriggerReusesSchedulerWithoutEnablingCron(t *testing.T) {
 	s := &Service{Store: triggerRepository{}}

@@ -2,6 +2,7 @@ package download_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"mediahub/internal/anime"
 	"mediahub/internal/download"
@@ -85,5 +86,26 @@ func TestLibraryRoutesMediaAndReusesDirectories(t *testing.T) {
 	}
 	if download.Category("program") != "节目" || download.Category("") != "待识别" {
 		t.Fatal("category")
+	}
+}
+
+func TestConfiguredDownloadDirectoryTakesPrecedence(t *testing.T) {
+	db, svc, g, _ := setup(t)
+	g.children["0"] = []pan115.File{{ID: "100", Name: "下载", Directory: true}}
+	if err := db.SaveSettings("115", map[string]json.RawMessage{"115.downloadDirectory": json.RawMessage(`"/下载"`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fake := &libraryGateway{gateway: g}
+	svc.Factory = func(context.Context, string) (pan115.Gateway, error) { return fake, nil }
+	for _, hasRule := range []bool{false, true} {
+		if hasRule {
+			if _, err := db.SaveOrganizeRule(organize.Rule{Name: "整理", Simple: true, AccountID: "123", SourceID: "200", TargetID: "300", DailyAt: "03:00", TypeHint: "auto"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := svc.ResolveLibraryDirectory(t.Context(), "tv")
+		if err != nil || g.files[id].ParentID != "100" || g.files[id].Name != "电视剧" {
+			t.Fatal(id, err)
+		}
 	}
 }

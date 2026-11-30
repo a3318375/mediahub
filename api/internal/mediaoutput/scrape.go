@@ -30,14 +30,13 @@ func (s *Service) scrape(ctx context.Context, c Config, status *Status) error {
 		return err
 	}
 	byPath := map[string]Output{}
-	ambiguous := map[string]bool{}
 	for _, o := range outputs {
 		if !o.STRMReady && !strings.HasPrefix(o.File.ID, "local-") {
 			continue
 		}
 		key := filepath.Clean(o.Path)
-		if old, ok := byPath[key]; ok && old.File.ID != o.File.ID {
-			ambiguous[key] = true
+		if old, ok := byPath[key]; ok && old.UpdatedAt > o.UpdatedAt {
+			continue
 		}
 		byPath[key] = o
 	}
@@ -66,10 +65,6 @@ func (s *Service) scrape(ctx context.Context, c Config, status *Status) error {
 			return fmt.Errorf("单次刮削超过 10000 个媒体文件，请缩小目录")
 		}
 		status.Scanned++
-		if ambiguous[filepath.Clean(local)] {
-			s.progress("scraping", status, entry.Name(), fmt.Errorf("本地文件存在多个来源映射，请先核对"), false)
-			return nil
-		}
 		o, ok := byPath[filepath.Clean(local)]
 		if !ok {
 			sum := sha256.Sum256([]byte(filepath.Clean(local)))

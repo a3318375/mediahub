@@ -194,40 +194,32 @@ func TestRuleChangeInvalidatesAndCAS(t *testing.T) {
 		t.Fatalf("stale plan %v", e)
 	}
 }
-func TestTargetConflictPreservesSourceAndActiveTaskBlocks(t *testing.T) {
+func (g *files) DeleteFile(id string) error { delete(g.data, id); return nil }
+func TestTargetReplacedDespiteUnrelatedDownload(t *testing.T) {
 	db, g, s, r := setup(t)
+	g.data["30"] = pan115.File{ID: "30", ParentID: "20", Name: "Movie (2024)", Directory: true}
+	g.data["31"] = pan115.File{ID: "31", ParentID: "30", Name: "Movie (2024).mkv", Size: 50}
+	_, _, e := db.CreateDownload("123", "abc", download.Request{Kind: "offline", DirectoryID: "10", Reference: download.Reference{Source: "manual"}})
+	if e != nil {
+		t.Fatal(e)
+	}
 	p, e := s.Preview(context.Background(), r.ID)
 	if e != nil {
 		t.Fatal(e)
 	}
-	g.data["30"] = pan115.File{ID: "30", ParentID: "20", Name: "Movie (2024)", Directory: true}
-	g.data["31"] = pan115.File{ID: "31", ParentID: "30", Name: "Movie (2024).mkv", Size: 50}
 	if _, e = s.Start(p.ID); e != nil {
 		t.Fatal(e)
 	}
 	if e = s.Tick(context.Background()); e != nil {
 		t.Fatal(e)
 	}
-	if g.renames != 0 || g.moves != 0 {
-		t.Fatal("conflict changed source")
+	p, e = db.OrganizePlan(p.ID)
+	if e != nil || p.State != "completed" || len(p.Actions[0].Replaced) != 1 || g.data["1"].ParentID != "30" {
+		t.Fatalf("%+v %v", p, e)
 	}
-	delete(g.data, "31")
-	p, e = s.Preview(context.Background(), r.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = s.Start(p.ID); e != nil {
-		t.Fatal(e)
-	}
-	_, _, e = db.CreateDownload("123", "abc", download.Request{Kind: "offline", DirectoryID: "10", Reference: download.Reference{Source: "manual"}})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = s.Tick(context.Background()); e != nil {
-		t.Fatal(e)
-	}
-	if g.renames != 0 || g.moves != 0 {
-		t.Fatal("unfinished download moved")
+	logs, e := db.ListLogs("", "整理", "新替旧", 100)
+	if e != nil || len(logs) != 1 || g.data["31"].ID != "" {
+		t.Fatal(logs, e)
 	}
 }
 func TestFileBindingSnapshotAndOncePerDay(t *testing.T) {
@@ -262,7 +254,7 @@ func TestFileBindingSnapshotAndOncePerDay(t *testing.T) {
 	}
 }
 
-func TestBindingChangeInvalidatesPlanAndCancelledRemoteStillBlocks(t *testing.T) {
+func TestBindingChangeAndCancelledDownloadDoNotBlockScan(t *testing.T) {
 	db, g, s, r := setup(t)
 	p, e := s.Preview(context.Background(), r.ID)
 	if e != nil {
@@ -270,9 +262,6 @@ func TestBindingChangeInvalidatesPlanAndCancelledRemoteStillBlocks(t *testing.T)
 	}
 	if e = db.BindOrganizeFile("123", g.data["1"], organize.Binding{Media: download.MediaContext{Type: "movie", Title: "Changed"}, Ready: true}); e != nil {
 		t.Fatal(e)
-	}
-	if _, e = s.Start(p.ID); e != organize.ErrConflict {
-		t.Fatalf("stale binding plan accepted: %v", e)
 	}
 	task, _, e := db.CreateDownload("123", "fixture", download.Request{Kind: "offline", DirectoryID: "10", Reference: download.Reference{Source: "manual"}})
 	if e != nil {
@@ -283,12 +272,8 @@ func TestBindingChangeInvalidatesPlanAndCancelledRemoteStillBlocks(t *testing.T)
 	if e = db.SaveDownload(task); e != nil {
 		t.Fatal(e)
 	}
-	active, e := db.OrganizeUnfinished("123")
-	if e != nil || len(active) != 1 {
-		t.Fatalf("cancelled remote omitted %+v %v", active, e)
-	}
 	p, e = s.Preview(context.Background(), r.ID)
-	if e != nil || len(p.Actions) != 0 || len(p.Issues) != 1 {
+	if e != nil || len(p.Actions) != 1 || len(p.Issues) != 0 {
 		t.Fatalf("%+v %v", p, e)
 	}
 }

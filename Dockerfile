@@ -1,12 +1,15 @@
 # syntax=docker/dockerfile:1
 FROM node:24-bookworm-slim AS frontend
 WORKDIR /web
-COPY --from=uiarc package.json package-lock.json ./
-RUN npm ci
-COPY --from=uiarc src ./src
-COPY --from=uiarc index.html tsconfig.json vite.config.ts ./
-COPY --from=uiarc tests ./tests
-RUN npm test && npm run build
+RUN npm install --global pnpm@12.11.2
+COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY --from=web src ./src
+COPY --from=web public ./public
+COPY --from=web tests ./tests
+COPY --from=web index.html tsconfig.json tsconfig.app.json tsconfig.node.json vite.config.ts ./
+COPY --from=web THIRD_PARTY_NOTICES.md ./public/
+RUN node --test tests/*.test.ts && pnpm run build
 
 FROM golang:1.26-bookworm AS backend
 WORKDIR /src

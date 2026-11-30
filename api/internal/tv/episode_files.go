@@ -56,6 +56,15 @@ func EpisodeFiles(sub Subscription, tasks []download.Task, plans []organize.Plan
 			}
 		}
 	}
+	for _, p := range plans {
+		for _, a := range p.Actions {
+			if a.State == "completed" {
+				for _, f := range a.Replaced {
+					delete(byID, f.ID)
+				}
+			}
+		}
+	}
 	out := []EpisodeFile{}
 	for _, f := range byID {
 		out = append(out, f)

@@ -36,37 +36,14 @@ func (s *Service) cleanupEmptyDirectories(ctx context.Context, g pan115.FileGate
 			protected[id] = true
 		}
 	}
-	active, err := s.Store.OrganizeUnfinished(rule.AccountID)
-	if err != nil {
-		return err
-	}
-	for _, task := range active {
-		if task.AccountID != rule.AccountID {
-			continue
-		}
-		id := task.DirectoryID
-		seen := map[string]bool{}
-		for depth := 0; id != "" && id != "0"; depth++ {
-			if depth >= 32 || seen[id] {
-				return fmt.Errorf("下载目录层级异常")
-			}
-			seen[id] = true
-			protected[id] = true
-			parent, err := g.GetFile(id)
-			if err != nil {
-				return pan115.SafeError(err)
-			}
-			id = parent.ParentID
-		}
-	}
 	visited := map[string]bool{}
 	var clean func(string, int) error
 	clean = func(id string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if depth > 8 || visited[id] || len(visited) >= 2000 {
-			return fmt.Errorf("空目录清理超过扫描限制")
+		if visited[id] {
+			return fmt.Errorf("空目录扫描遇到重复目录")
 		}
 		visited[id] = true
 		items, err := g.ListFiles(id)
@@ -77,12 +54,18 @@ func (s *Service) cleanupEmptyDirectories(ctx context.Context, g pan115.FileGate
 			if f.ParentID != id {
 				return fmt.Errorf("目录父级不匹配，停止清理")
 			}
-			if !f.Directory || protected[f.ID] {
+			if !f.Directory || protected[f.ID] || legacyReplacementDir.MatchString(f.Name) {
 				continue
 			}
 			if rule.Recursive {
 				if err := clean(f.ID, depth+1); err != nil {
 					return err
+				}
+			}
+			if depth == 0 {
+				switch f.Name {
+				case "电影", "电视剧", "动漫", "节目", "待识别":
+					continue
 				}
 			}
 			// Re-read immediately before deletion; never delete a directory with remaining files.

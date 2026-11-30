@@ -57,22 +57,18 @@ func TestPreviewSubtitlesAndConflict(t *testing.T) {
 	}
 	g.lists["10"] = append(g.lists["10"], pan115.File{ID: "3", ParentID: "10", Name: "Other - 02.mkv", Size: 100})
 	p, e = Preview(context.Background(), g, r, nil)
-	if e != nil || p.Actions[0].State != "conflict" || p.Actions[1].State != "conflict" {
+	if e != nil || len(p.Actions) != 3 || p.Actions[2].ID != "3" || p.Actions[2].State != "planned" {
 		t.Fatalf("%+v %v", p, e)
 	}
 }
-func TestPreviewRequiresCompletionAndExcludesTarget(t *testing.T) {
+func TestPreviewAcceptsCloudFilesAndExcludesTarget(t *testing.T) {
 	g, r := fixture()
 	r.AllowExisting = false
 	r.Recursive = true
 	g.lists["10"] = []pan115.File{{ID: "20", ParentID: "10", Name: "library", Directory: true}, {ID: "1", ParentID: "10", Name: "Show S01E02.mkv", Size: 100}}
 	g.lists["20"] = []pan115.File{{ID: "2", ParentID: "20", Name: "Already S01E03.mkv", Size: 100}}
 	p, e := Preview(context.Background(), g, r, nil)
-	if e != nil || len(p.Actions) != 0 || len(p.Issues) != 1 || p.Issues[0].Code != "not_ready" {
-		t.Fatalf("%+v %v", p, e)
-	}
-	p, e = Preview(context.Background(), g, r, func(context.Context, pan115.File) (Binding, error) { return Binding{Ready: true, Size: 101}, nil })
-	if e != nil || p.Issues[0].Code != "changed" {
+	if e != nil || len(p.Actions) != 1 || p.Actions[0].ID != "1" || len(p.Issues) != 0 {
 		t.Fatalf("%+v %v", p, e)
 	}
 }

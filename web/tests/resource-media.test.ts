@@ -77,3 +77,16 @@ test("结果未翻完时，单个精确命中也不能自动确定转存分类",
   assert.deepEqual(result.items, [match])
   assert.equal(result.complete, false)
 })
+
+
+test("转存时可以采用 TMDB 第二页的精确命中", async () => {
+  const match = work("tv", "末路兼职", 2026)
+  const related = { ...work("tv", "末路兼职外传", 2021), mediaId: "tmdb:tv:101" }
+  const result = await lookupResourceMedia({
+    discover: async (p) => {
+      if (p.mediaType === "movie") return page([])
+      return { ...page(p.page === "1" ? [related] : [match], p.page === "1"), total: 2 }
+    },
+  }, "末路兼职", new AbortController().signal)
+  assert.deepEqual(result, { items: [match], complete: true })
+})

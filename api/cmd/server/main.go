@@ -66,7 +66,7 @@ func run() error {
 	background := taskgroup.New(context.Background())
 	if !automationPaused {
 		if err := db.SyncProcessing(); err != nil {
-			return fmt.Errorf("refresh media processing records: %w", err)
+			log.Printf("media processing statistics: %v", err)
 		}
 		background.Go(func(ctx context.Context) {
 			db.RunProcessing(ctx, func(err error) { log.Printf("media processing statistics: %v", err) })

@@ -120,7 +120,7 @@ export function ResourceDownload({ api, resource, close, done, replace }: {
             onChange={event => { setDestination(event.target.value); setDestinationName(''); }} />
           <Button variant="secondary" disabled={busy} onClick={() => setPicking(true)}>浏览文件夹</Button>
         </div>}
-        {replace && <p className="muted">新资源先进入未整理目录下的 tmp 文件夹。核验成功后替换本集文件；已整理的集数会沿用现有整理规则。旧文件在新文件到位后删除，目录保留。{share ? '请选择一个正片视频文件。' : '合集磁力需能从文件名唯一识别本集，否则任务会停止并保留原文件。'}</p>}
+        {replace && <p className="muted">新资源会转存到下载目录。后台整理到同一集时，用新版替换旧版，并在整理日志中记录两个文件。</p>}
         {destinationName && <small className="muted">已选择 {destinationName}</small>}
         {error && <p role="alert">{error}</p>}
         <div className="row form-actions">

@@ -447,7 +447,7 @@ export function LiveAnime({ api }: { api: LiveApi }) {
     {removing && <Dialog open onOpenChange={open => { if (!open && !updating) setRemoving(undefined); }}>
       <DialogContent title="删除动漫订阅" description={removing.title}>
         <div className="stack">
-          <p>此操作会移除该订阅的规则、资源记录和它独占的下载记录，保留共用任务和 115 网盘文件。删除后无法恢复。</p>
+          <p>退订后停止追更，保留下载历史和 115 网盘文件。</p>
           {removeError && <p className="anime-error" role="alert">{removeError}</p>}
           <div className="row form-actions">
             <Button variant="ghost" disabled={Boolean(updating)} onClick={() => setRemoving(undefined)}>取消</Button>

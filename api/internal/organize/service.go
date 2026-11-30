@@ -16,12 +16,12 @@ type Repository interface {
 	OrganizeRules() ([]Rule, error)
 	OrganizeRule(string) (Rule, error)
 	OrganizePlans(bool) ([]Plan, error)
+	InterruptedInstalls(rule string) ([]Plan, error)
 	OrganizePlan(string) (Plan, error)
 	CreateOrganizePlan(Plan) (Plan, error)
 	SaveOrganizePlan(Plan) error
 	OrganizeRan(string, string) (bool, error)
 	OrganizeLookup(string) Lookup
-	OrganizeUnfinished(string) ([]download.Task, error)
 }
 type Service struct {
 	Resolve func(context.Context, download.MediaContext, pan115.File) (download.MediaContext, error)
@@ -70,92 +70,28 @@ func (s *Service) preview(ctx context.Context, id, date string, execute bool) (P
 		return Plan{}, e
 	}
 	s.trace("开始整理 rule=%s name=%q source=%s mode=%s", r.ID, r.Name, r.SourceID, map[bool]string{true: "执行", false: "预览"}[execute])
-	var candidates []pan115.File
-	targeted := false
-	if repo, ok := s.Store.(interface {
-		OrganizePending(string) ([]pan115.File, error)
-	}); ok && !r.AllowExisting && r.Binding == nil {
-		candidates, e = repo.OrganizePending(r.AccountID)
-		if e != nil {
-			return Plan{}, e
-		}
-		targeted = true
-		s.trace("待整理检测 rule=%s pending_files=%d scan=仅待整理文件", r.ID, len(candidates))
-		if len(candidates) == 0 {
-			if !execute {
-				s.trace("整理计划结束 rule=%s state=无待整理文件 requests=0", r.ID)
-				return s.Store.CreateOrganizePlan(Plan{Rule: r, State: "preview", Actions: []Action{}, Issues: []Issue{}})
-			}
-			// Files may already have been moved by NAS services; empty shells still need cleanup.
-			s.trace("无待整理文件，检查来源空目录 rule=%s", r.ID)
-			g, err := s.gateway(ctx, r.AccountID)
-			if err != nil {
-				return Plan{}, err
-			}
-			if err := s.cleanupEmptyDirectories(ctx, g, r); err != nil {
-				return Plan{}, err
-			}
-			return Plan{}, nil
-		}
-	}
 	g, e := s.gateway(ctx, r.AccountID)
 	if e != nil {
 		return Plan{}, e
 	}
 	lookup := s.Store.OrganizeLookup(r.AccountID)
-	active, e := s.Store.OrganizeUnfinished(r.AccountID)
-	if e != nil {
-		return Plan{}, e
-	}
-	blocked := map[string]bool{}
-	for _, t := range active {
-		if t.AccountID == r.AccountID {
-			blocked[t.DirectoryID] = true
-		}
-	}
-	ancestorBlocked := map[string]bool{}
 	lookupFile := func(ctx context.Context, f pan115.File) (Binding, error) {
-		id := f.ParentID
-		if value, ok := ancestorBlocked[id]; ok {
-			if value {
-				return Binding{}, fmt.Errorf("此目录仍有未完成下载任务")
-			}
-			b, e := lookup(ctx, f)
-			if e == nil && s.Resolve != nil && (b.Ready || r.AllowExisting) {
-				b.Media, e = s.Resolve(ctx, b.Media, f)
-			}
-			return b, e
+		b, err := lookup(ctx, f)
+		if err != nil {
+			return b, err
 		}
-		seen := map[string]bool{}
-		for depth := 0; id != "" && id != "0"; depth++ {
-			if blocked[id] {
-				ancestorBlocked[f.ParentID] = true
-				return Binding{}, fmt.Errorf("此目录仍有未完成下载任务")
-			}
-			if depth >= 32 || seen[id] {
-				return Binding{}, fmt.Errorf("目录层级异常")
-			}
-			seen[id] = true
-			parent, e := g.GetFile(id)
-			if e != nil {
-				return Binding{}, pan115.SafeError(e)
-			}
-			id = parent.ParentID
+		if b.Media.Title == "" && r.Binding != nil {
+			b.Media = *r.Binding
 		}
-		ancestorBlocked[f.ParentID] = false
-		b, e := lookup(ctx, f)
-		if e == nil && s.Resolve != nil && (b.Ready || r.AllowExisting) {
-			b.Media, e = s.Resolve(ctx, b.Media, f)
+		if b.Media.Type == "" && r.TypeHint != "auto" {
+			b.Media.Type = r.TypeHint
 		}
-		return b, e
+		if s.Resolve != nil {
+			b.Media, err = s.Resolve(ctx, b.Media, f)
+		}
+		return b, err
 	}
-	var p Plan
-	if targeted {
-		p, e = PreviewFiles(ctx, g, r, lookupFile, candidates)
-	} else {
-		s.trace("扫描目录 rule=%s scan=递归扫描历史文件", r.ID)
-		p, e = Preview(ctx, g, r, lookupFile)
-	}
+	p, e := Preview(ctx, g, r, lookupFile)
 	if e != nil {
 		s.trace("整理检测失败 rule=%s elapsed=%s reason=%q", r.ID, time.Since(started).Round(time.Millisecond), e.Error())
 		return p, e
@@ -241,9 +177,7 @@ func (s *Service) Run(ctx context.Context, report func(string)) {
 	wake := s.wakeChannel()
 	manual := false
 	for {
-		child, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		e := s.tick(child, manual)
-		cancel()
+		e := s.tick(ctx, manual)
 		if e != nil && ctx.Err() == nil && report != nil {
 			report("公共整理任务处理失败，请查看整理计划")
 		}
@@ -313,6 +247,16 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 		if ran && !force {
 			continue
 		}
+		interrupted, err := s.Store.InterruptedInstalls(r.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range interrupted {
+			p.State, p.Error = "running", ""
+			if err = s.runPlan(ctx, p); err != nil {
+				return err
+			}
+		}
 		if _, e = s.preview(ctx, r.ID, date, true); e != nil {
 			return e
 		}
@@ -322,91 +266,100 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 		return e
 	}
 	for _, p := range plans {
-		if e = ctx.Err(); e != nil {
+		if err := s.runPlan(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) runPlan(ctx context.Context, p Plan) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	r, e := s.Store.OrganizeRule(p.Rule.ID)
+	if e != nil {
+		return e
+	}
+	if r.Version != p.Rule.Version {
+		p.State = "paused"
+		p.Error = "整理规则已变更，请重新预览"
+		if e = s.Store.SaveOrganizePlan(p); e != nil {
 			return e
 		}
-		r, e := s.Store.OrganizeRule(p.Rule.ID)
-		if e != nil {
+		return nil
+	}
+	g, e := s.gateway(ctx, p.Rule.AccountID)
+	if e != nil {
+		p.State = "paused"
+		p.Error = "115 账号或连接异常，请核对后恢复"
+		if e = s.Store.SaveOrganizePlan(p); e != nil {
 			return e
 		}
-		if r.Version != p.Rule.Version {
+		return nil
+	}
+	for i := range p.Actions {
+		a := &p.Actions[i]
+		if a.State == "completed" || a.State == "conflict" {
+			continue
+		}
+		started := time.Now()
+		s.trace("开始整理文件 plan=%s file=%q id=%s original=%v offset=%d episode=%v target=%q", p.ID, a.Source.Name, a.ID, a.Media.OriginalEpisodes, a.Media.Offset, a.Media.Episodes, a.TargetName)
+		if e = s.execute(ctx, g, &p, i); e != nil {
+			s.trace("整理文件失败 plan=%s file=%q stage=%s elapsed=%s reason=%q", p.ID, a.Source.Name, a.State, time.Since(started).Round(time.Millisecond), e.Error())
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			p.State = "paused"
-			p.Error = "整理规则已变更，请重新预览"
-			if e = s.Store.SaveOrganizePlan(p); e != nil {
-				return e
+			a.Error = e.Error()
+			p.Error = a.Source.Name + "：" + a.Error
+			if err := s.save(&p); err != nil {
+				return err
 			}
 			continue
 		}
-		g, e := s.gateway(ctx, p.Rule.AccountID)
+		s.trace("整理文件完成 plan=%s file=%q elapsed=%s", p.ID, a.Source.Name, time.Since(started).Round(time.Millisecond))
+		fresh, e := s.Store.OrganizePlan(p.ID)
 		if e != nil {
-			p.State = "paused"
-			p.Error = "115 账号或连接异常，请核对后恢复"
-			if e = s.Store.SaveOrganizePlan(p); e != nil {
-				return e
-			}
-			continue
+			return e
 		}
-		for i := range p.Actions {
-			a := &p.Actions[i]
-			if a.State == "completed" || a.State == "conflict" {
-				continue
+		p = fresh
+	}
+	if p.State == "running" {
+		pending := false
+		for _, a := range p.Actions {
+			if a.State != "completed" && a.State != "conflict" {
+				pending = true
 			}
-			started := time.Now()
-			s.trace("开始整理文件 plan=%s file=%q id=%s original=%v offset=%d episode=%v target=%q", p.ID, a.Source.Name, a.ID, a.Media.OriginalEpisodes, a.Media.Offset, a.Media.Episodes, a.TargetName)
-			if e = s.execute(ctx, g, &p, i); e != nil {
-				s.trace("整理文件失败 plan=%s file=%q stage=%s elapsed=%s reason=%q", p.ID, a.Source.Name, a.State, time.Since(started).Round(time.Millisecond), e.Error())
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				p.State = "paused"
-				a.Error = e.Error()
-				p.Error = "有操作未完成，核对后恢复会先检查文件实际状态"
-				_ = s.Store.SaveOrganizePlan(p)
-				break
-			}
-			s.trace("整理文件完成 plan=%s file=%q elapsed=%s", p.ID, a.Source.Name, time.Since(started).Round(time.Millisecond))
-			fresh, e := s.Store.OrganizePlan(p.ID)
-			if e != nil {
-				return e
-			}
-			p = fresh
 		}
-		if p.State == "running" {
-			pending := false
-			for _, a := range p.Actions {
-				if a.State != "completed" && a.State != "conflict" {
-					pending = true
-				}
-			}
-			if pending {
-				continue
-			}
-			p.State = "completed"
-			if e = s.cleanupEmptyDirectories(ctx, g, p.Rule); e != nil {
-				p.Issues = append(p.Issues, Issue{Code: "cleanup", Message: "空目录清理未完成：" + e.Error()})
-			}
-			for _, a := range p.Actions {
-				if a.State == "conflict" {
-					p.State = "completed_with_issues"
-				}
-			}
-			if len(p.Issues) > 0 {
+		if pending {
+			return nil
+		}
+		p.State = "completed"
+		if e = s.cleanupEmptyDirectories(ctx, g, p.Rule); e != nil {
+			p.Issues = append(p.Issues, Issue{Code: "cleanup", Message: "空目录清理未完成：" + e.Error()})
+		}
+		for _, a := range p.Actions {
+			if a.State == "conflict" {
 				p.State = "completed_with_issues"
 			}
-			if e = s.Store.SaveOrganizePlan(p); e != nil {
-				return e
-			}
-			completed, conflicts := 0, 0
-			for _, a := range p.Actions {
-				if a.State == "completed" {
-					completed++
-				}
-				if a.State == "conflict" {
-					conflicts++
-				}
-			}
-			s.trace("整理计划结束 plan=%s state=%s files=%d completed=%d conflicts=%d issues=%d", p.ID, p.State, len(p.Actions), completed, conflicts, len(p.Issues))
 		}
+		if len(p.Issues) > 0 {
+			p.State = "completed_with_issues"
+		}
+		if e = s.Store.SaveOrganizePlan(p); e != nil {
+			return e
+		}
+		completed, conflicts := 0, 0
+		for _, a := range p.Actions {
+			if a.State == "completed" {
+				completed++
+			}
+			if a.State == "conflict" {
+				conflicts++
+			}
+		}
+		s.trace("整理计划结束 plan=%s state=%s files=%d completed=%d conflicts=%d issues=%d", p.ID, p.State, len(p.Actions), completed, conflicts, len(p.Issues))
 	}
 	return nil
 }
@@ -437,35 +390,13 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 	if f.Directory || f.Size != a.Source.Size || a.Source.SHA1 != "" && !strings.EqualFold(f.SHA1, a.Source.SHA1) {
 		return fmt.Errorf("文件内容已变更，请重新预览")
 	}
-	active, e := s.Store.OrganizeUnfinished(p.Rule.AccountID)
-	if e != nil {
-		return e
-	}
-	blocked := map[string]bool{}
-	for _, task := range active {
-		if task.AccountID == p.Rule.AccountID {
-			blocked[task.DirectoryID] = true
-		}
-	}
-	parentID := f.ParentID
-	seen := map[string]bool{}
-	for depth := 0; parentID != "" && parentID != "0"; depth++ {
-		if blocked[parentID] {
-			return fmt.Errorf("文件所在目录仍有未完成下载，暂停整理")
-		}
-		if depth >= 32 || seen[parentID] {
-			return fmt.Errorf("目录层级异常")
-		}
-		seen[parentID] = true
-		parent, e := g.GetFile(parentID)
-		if e != nil {
-			return pan115.SafeError(e)
-		}
-		parentID = parent.ParentID
-	}
 	if a.TargetParentID == "" {
 		parent := a.TargetRootID
-		for _, name := range a.TargetDirectories {
+		workIndex := 0
+		if rule.Simple {
+			workIndex = 1
+		}
+		for index, name := range a.TargetDirectories {
 			if e = ctx.Err(); e != nil {
 				return e
 			}
@@ -480,6 +411,12 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 						return fmt.Errorf("目标目录名称冲突")
 					}
 					id = candidate.ID
+				}
+			}
+			if id == "" && index == workIndex {
+				if existing, found := previousWorkFolder(name, list); found {
+					id = existing.ID
+					a.TargetDirectories[index] = existing.Name
 				}
 			}
 			if id == "" {
@@ -502,54 +439,68 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 	if f.ParentID != a.Source.ParentID && f.ParentID != a.TargetParentID {
 		return fmt.Errorf("来源文件已被其他操作移动")
 	}
-	if f.Name != a.Source.Name && f.Name != a.TargetName {
+	if f.Name != a.Source.Name && f.Name != a.TargetName && f.Name != ".mediahub-"+a.ID+".incoming" {
 		return fmt.Errorf("来源文件已被其他操作改名")
 	}
 	list, e := g.ListFiles(a.TargetParentID)
 	if e != nil {
 		return pan115.SafeError(e)
 	}
-	for _, candidate := range list {
-		if strings.EqualFold(candidate.Name, a.TargetName) && candidate.ID != f.ID {
-			return fmt.Errorf("目标已有同名文件，保留来源文件")
-		}
+	if err := s.prepareReplacements(p, a, list); err != nil {
+		return err
 	}
-	if f.Name != a.TargetName {
-		siblings, e := g.ListFiles(f.ParentID)
-		if e != nil {
-			return pan115.SafeError(e)
+	stage := len(a.Replaced) > 0 || f.Name == ".mediahub-"+a.ID+".incoming"
+	if !stage && f.Name != a.TargetName {
+		siblings, err := g.ListFiles(f.ParentID)
+		if err != nil {
+			return pan115.SafeError(err)
 		}
-		for _, candidate := range siblings {
-			if strings.EqualFold(candidate.Name, a.TargetName) && candidate.ID != f.ID {
-				return fmt.Errorf("来源目录存在改名冲突")
+		for _, other := range siblings {
+			if other.ID != f.ID && strings.EqualFold(other.Name, a.TargetName) {
+				stage = true
+				break
 			}
 		}
-		a.State = "renaming"
-		if e = s.save(p); e != nil {
-			return e
+	}
+	if stage {
+		if a.State != "installing" {
+			a.State = "installing"
+			if err := s.save(p); err != nil {
+				return err
+			}
 		}
-		if e = g.RenameFile(f.ID, a.TargetName); e != nil {
-			return pan115.SafeError(e)
+		if err := installReplacement(g, a, f); err != nil {
+			return err
 		}
-		f, e = g.GetFile(f.ID)
-		if e != nil {
-			return pan115.SafeError(e)
-		}
+	} else {
 		if f.Name != a.TargetName {
-			return fmt.Errorf("改名结果尚未确认")
+			a.State = "renaming"
+			if e = s.save(p); e != nil {
+				return e
+			}
+			if e = g.RenameFile(f.ID, a.TargetName); e != nil {
+				return pan115.SafeError(e)
+			}
+			f, e = g.GetFile(f.ID)
+			if e != nil {
+				return pan115.SafeError(e)
+			}
+			if f.Name != a.TargetName {
+				return fmt.Errorf("改名结果尚未确认")
+			}
 		}
-	}
-	a.State = "renamed"
-	if e = s.save(p); e != nil {
-		return e
-	}
-	if f.ParentID != a.TargetParentID {
-		a.State = "moving"
+		a.State = "renamed"
 		if e = s.save(p); e != nil {
 			return e
 		}
-		if e = g.MoveFile(f.ID, a.TargetParentID); e != nil {
-			return pan115.SafeError(e)
+		if f.ParentID != a.TargetParentID {
+			a.State = "moving"
+			if e = s.save(p); e != nil {
+				return e
+			}
+			if e = g.MoveFile(f.ID, a.TargetParentID); e != nil {
+				return pan115.SafeError(e)
+			}
 		}
 	}
 	f, e = g.GetFile(f.ID)
@@ -558,6 +509,27 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 	}
 	if f.ParentID != a.TargetParentID || f.Name != a.TargetName {
 		return fmt.Errorf("移动结果尚未确认")
+	}
+	if len(a.Replaced) > 0 {
+		// The winner is already in its final location. A missing loser on retry
+		// means the previous deletion reached the drive.
+		remaining, err := g.ListFiles(a.TargetParentID)
+		if err != nil {
+			return pan115.SafeError(err)
+		}
+		for _, old := range a.Replaced {
+			for _, current := range remaining {
+				if current.ID == old.ID && !current.Directory {
+					remover, ok := g.(interface{ DeleteFile(string) error })
+					if !ok {
+						return fmt.Errorf("115 文件替换不可用")
+					}
+					if err := remover.DeleteFile(old.ID); err != nil {
+						return pan115.SafeError(err)
+					}
+				}
+			}
+		}
 	}
 	a.State = "completed"
 	a.Error = ""

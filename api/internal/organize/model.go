@@ -37,6 +37,7 @@ type Rule struct {
 	Version         int                    `json:"version"`
 }
 type Action struct {
+	Replaced          []pan115.File         `json:"replaced,omitempty"`
 	ID                string                `json:"id"`
 	Source            pan115.File           `json:"source"`
 	TargetRootID      string                `json:"targetRootId"`

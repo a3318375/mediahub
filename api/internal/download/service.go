@@ -215,17 +215,13 @@ func (s *Service) tick(ctx context.Context, onlyID string) (resultErr error) {
 	var submissions sync.WaitGroup
 	slots := make(chan struct{}, 5)
 	var errorMu sync.Mutex
-	var submitError error
+	var submitError, candidateErr error
 	defer func() {
 		submissions.Wait()
-		if resultErr == nil {
-			resultErr = submitError
-		}
+		resultErr = errors.Join(resultErr, submitError, candidateErr)
 	}()
 	if onlyID == "" {
-		if err := s.processCandidates(ctx); err != nil {
-			return err
-		}
+		candidateErr = s.processCandidates(ctx)
 	}
 	var tasks []Task
 	var err error
@@ -277,20 +273,13 @@ func (s *Service) tick(ctx context.Context, onlyID string) (resultErr error) {
 		}
 		return nil
 	}
+	var offlineErr error
 	remote := []pan115.RemoteTask{}
 	for _, t := range tasks {
 		if t.Kind == "offline" {
-			remote, err = gateway.OfflineTasks()
+			remote, offlineErr = gateway.OfflineTasks()
 			break
 		}
-	}
-	if err != nil {
-		for _, t := range tasks {
-			if e := s.saveError(t, err); e != nil && !errors.Is(e, ErrConflict) {
-				return e
-			}
-		}
-		return nil
 	}
 	index := map[string]pan115.RemoteTask{}
 	for _, r := range remote {
@@ -319,6 +308,12 @@ func (s *Service) tick(ctx context.Context, onlyID string) (resultErr error) {
 		}
 		if t.Kind == "share_transfer" {
 			if e = s.processShare(gateway, t); e != nil && !errors.Is(e, ErrConflict) && !errors.Is(e, ErrNotFound) {
+				return e
+			}
+			continue
+		}
+		if offlineErr != nil {
+			if e := s.saveError(t, offlineErr); e != nil && !errors.Is(e, ErrConflict) {
 				return e
 			}
 			continue
@@ -358,16 +353,12 @@ func (s *Service) tick(ctx context.Context, onlyID string) (resultErr error) {
 			case 1:
 				t.State = "downloading"
 			case 2:
-				t.State = "awaiting_files"
-				t.Speed = 0
+				t.RootFileID = r.FileID
 				if r.FileID != "" {
-					t.RootFileID = r.FileID
+					_ = s.confirmFiles(gateway, &t)
 				}
-				if e = s.confirmFiles(gateway, &t); e != nil {
-					safe := pan115.SafeError(e)
-					t.ErrorCode = safe.Code
-					t.Error = safe.Message
-				}
+				t.State, t.Progress, t.Speed = "completed", 100, 0
+
 			default:
 				t.State = "unknown"
 				t.ErrorCode = "unknown_status"

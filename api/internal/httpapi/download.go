@@ -11,7 +11,6 @@ import (
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
 	"mediahub/internal/store"
-	"mediahub/internal/tv"
 )
 
 func downloadFailure(c *gin.Context, err error) {
@@ -23,7 +22,7 @@ func downloadFailure(c *gin.Context, err error) {
 		fail(c, 503, "请先在设置中配置 115 Cookie")
 	case errors.Is(err, download.ErrConflict):
 		fail(c, 409, "任务已变更或同一资源的目标目录不同，请刷新后核对")
-	case errors.Is(err, download.ErrTaskActive), errors.Is(err, tv.ErrPendingReplacement):
+	case errors.Is(err, download.ErrTaskActive):
 		fail(c, 409, err.Error())
 	case errors.Is(err, download.ErrQueueFull):
 		fail(c, 429, "下载队列已满")

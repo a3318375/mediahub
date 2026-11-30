@@ -5,6 +5,7 @@ import (
 	"mediahub/internal/download"
 	"mediahub/internal/media"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,18 @@ func TestOutputConfigurationRequiresExplicitValues(t *testing.T) {
 
 func TestOutputPathsRejectTraversalAndDeviceNames(t *testing.T) {
 	root, _ := filepath.Abs("uncreated-output")
-	for _, part := range []string{"..", "../outside.strm", "x/y", "x\\y", "CON.strm", "a:b", "movie. ", "a?b.strm"} {
+	parts := []string{"..", "../outside.strm", "x/y"}
+	platformNames := []string{`x\y`, "CON.strm", "a:b", "movie. ", "a?b.strm"}
+	if runtime.GOOS == "windows" {
+		parts = append(parts, platformNames...)
+	} else {
+		for _, part := range platformNames {
+			if _, err := SafePath(root, part); err != nil {
+				t.Fatal(part, err)
+			}
+		}
+	}
+	for _, part := range parts {
 		if _, err := SafePath(root, part); err == nil {
 			t.Fatalf("unsafe component accepted: %s", part)
 		}

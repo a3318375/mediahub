@@ -4,7 +4,7 @@ MediaHub 的 UIArc 前端。开发服务支持使用现有 MediaHub 账号登录
 
 开发时打开 [本地 UIArc](http://127.0.0.1:5174/)。Vite 将 `/api` 转发到 `127.0.0.1:18080`。登录后，Emby 看板、搜索历史、影视探索及榜单、动漫订阅、追剧日历、音乐曲库、漫画、小说、媒体处理、日志和全局设置使用后端数据。
 
-Docker 正式镜像默认构建本前端。`npm run build` 输出正式版 `dist/`；`npm run build:demo` 输出免后端演示版 `dist-demo/`，供 GitHub Pages 发布。演示模式由构建确定，正式部署不会因接口不可用而自动切换示例数据。
+GitHub Pages 使用本前端演示，Docker 正式镜像构建 `web/` 下的 shadcn/ui。`npm run build` 输出正式版 `dist/`；`npm run build:demo` 输出免后端演示版 `dist-demo/`，供 GitHub Pages 发布。演示模式由构建确定，正式部署不会因接口不可用而自动切换示例数据。
 
 本前端独立构建：`src/lib/` 定义后端接口类型、表单数据和工具函数，`src/use-resource-health.ts` 通过本前端的 `live-api` 检测分享链接，`src/assets/icons/` 保存来源图标。来源图标的署名见仓库根目录 README。
 

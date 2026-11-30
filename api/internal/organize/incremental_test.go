@@ -43,10 +43,21 @@ func (*memoryOrganize) OrganizeLookup(string) Lookup {
 		return Binding{Ready: true, Media: download.MediaContext{Type: "anime", Title: "死神", Season: 1, Offset: -40}}, nil
 	}
 }
-func (m *memoryOrganize) OrganizeUnfinished(string) ([]download.Task, error) {
-	return m.unfinished, nil
+func (m *memoryOrganize) InterruptedInstalls(rule string) ([]Plan, error) {
+	var plans []Plan
+	for _, p := range m.plans {
+		if p.State != "paused" || p.Rule.ID != rule {
+			continue
+		}
+		for _, a := range p.Actions {
+			if a.State == "installing" {
+				plans = append(plans, p)
+				break
+			}
+		}
+	}
+	return plans, nil
 }
-func (m *memoryOrganize) OrganizePending(string) ([]pan115.File, error) { return m.pending, nil }
 
 type countedFiles struct {
 	data                 map[string]pan115.File
@@ -123,15 +134,15 @@ func TestNoPendingExecutionCleansEmptyDirectoriesOnly(t *testing.T) {
 	g.data["note"] = pan115.File{ID: "note", ParentID: "nonempty", Name: "readme.txt", Size: 1}
 	g.data["active"] = pan115.File{ID: "active", ParentID: "10", Directory: true, Name: "downloading.mp4"}
 	m.unfinished = []download.Task{{AccountID: "123", DirectoryID: "active"}}
-	if _, err := s.preview(context.Background(), "rule", "", true); err != nil {
+	if err := s.cleanupEmptyDirectories(context.Background(), g, m.rule); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"30", "extras"} {
+	for _, id := range []string{"30", "extras", "active"} {
 		if _, exists := g.data[id]; exists {
 			t.Fatalf("empty directory %s remains", id)
 		}
 	}
-	for _, id := range []string{"10", "20", "nonempty", "note", "active"} {
+	for _, id := range []string{"10", "20", "nonempty", "note"} {
 		if _, exists := g.data[id]; !exists {
 			t.Fatalf("nonempty or protected item %s removed", id)
 		}
@@ -151,7 +162,7 @@ func incrementalFixture() (*memoryOrganize, *countedFiles, *Service) {
 	return m, g, s
 }
 
-func TestIncrementalPreviewOnlyListsPendingParentOnce(t *testing.T) {
+func TestCloudPreviewListsEachSourceDirectoryOnce(t *testing.T) {
 	m, g, s := incrementalFixture()
 	for _, n := range []int{41, 49} {
 		f := pan115.File{ID: fmt.Sprint(n), ParentID: "30", Name: fmt.Sprintf("[UHA-WINGS][Bleach Sennen Kessen-hen][%d][x264 1080p][CHS].mp4", n), Size: 100}
@@ -164,7 +175,7 @@ func TestIncrementalPreviewOnlyListsPendingParentOnce(t *testing.T) {
 	if err != nil || len(p.Actions) != 2 || len(p.Issues) != 0 {
 		t.Fatalf("%+v %v", p, err)
 	}
-	if g.lists["30"] != 1 || g.lists["10"] != 0 || g.lists["20"] != 0 || g.lists["90"] != 0 {
+	if g.lists["30"] != 1 || g.lists["10"] != 1 || g.lists["20"] != 0 || g.lists["90"] != 1 {
 		t.Fatal(g.lists)
 	}
 	if g.reads["41"] != 0 || g.reads["49"] != 0 {
@@ -175,17 +186,12 @@ func TestIncrementalPreviewOnlyListsPendingParentOnce(t *testing.T) {
 	}
 }
 
-func TestNoPendingFilesMakesNo115Requests(t *testing.T) {
+func TestCloudPreviewFindsFilesWithoutHistory(t *testing.T) {
 	_, g, s := incrementalFixture()
-	s.Factory = func(context.Context, string) (pan115.Gateway, error) {
-		t.Fatal("contacted 115 with zero pending files")
-		return nil, nil
-	}
-	if _, err := s.Preview(context.Background(), "rule"); err != nil {
-		t.Fatal(err)
-	}
-	if len(g.lists) != 0 || len(g.reads) != 0 {
-		t.Fatal("unexpected scan")
+	g.data["41"] = pan115.File{ID: "41", ParentID: "30", Name: "show.S01E41.mkv", Size: 123}
+	p, err := s.Preview(context.Background(), "rule")
+	if err != nil || len(p.Actions) != 1 || p.Actions[0].ID != "41" {
+		t.Fatalf("%+v %v", p, err)
 	}
 }
 
@@ -260,10 +266,54 @@ func TestIncrementalPreviewRejectsFilesOutsideSource(t *testing.T) {
 	g.data[f.ID] = f
 	m.pending = []pan115.File{f}
 	p, err := s.Preview(context.Background(), "rule")
-	if err != nil || len(p.Actions) != 0 || len(p.Issues) != 1 || p.Issues[0].Code != "scope" {
+	if err != nil || len(p.Actions) != 0 || len(p.Issues) != 0 {
 		t.Fatalf("%+v %v", p, err)
 	}
 	if g.moves != 0 || g.renames != 0 {
 		t.Fatal("preview mutated an organized file")
+	}
+}
+
+func (g *countedFiles) DeleteFile(id string) error { delete(g.data, id); return nil }
+
+func TestReplacementResumesWithOldEditionRecorded(t *testing.T) {
+	repo, g, s := incrementalFixture()
+	repo.rule.Simple = true
+	repo.rule.TargetID = "20"
+	m := download.MediaContext{Type: "tv", Title: "剧集", Season: 1, Episodes: []int{1}}
+	next := pan115.File{ID: "101", ParentID: "30", Name: "release.S01E01.mkv", Size: 300}
+	old := pan115.File{ID: "51", ParentID: "20", Name: "剧集 - S01E01 - 720P.mp4", Size: 99}
+	other := pan115.File{ID: "52", ParentID: "20", Name: "剧集 - S01E02 - 720P.mp4", Size: 88}
+	for _, f := range []pan115.File{next, old, other} {
+		g.data[f.ID] = f
+	}
+	p := Plan{ID: "retry", State: "running", Rule: repo.rule, Actions: []Action{{ID: next.ID, Source: next, Media: m, TargetName: "剧集 - S01E01 - 1080P.mkv", TargetParentID: "20", State: "planned"}}}
+	repo.plans[p.ID] = p
+	g.loseMove = true
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if g.data[old.ID].ID == "" || repo.plans[p.ID].State != "paused" {
+		t.Fatal("incomplete move removed old", repo.plans[p.ID])
+	}
+	if err := s.tick(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	a := repo.plans[p.ID].Actions[0]
+	if a.State != "completed" || len(a.Replaced) != 1 || a.Replaced[0].ID != old.ID || g.data[old.ID].ID != "" || g.data[other.ID].ID == "" || g.data[next.ID].Name != a.TargetName || g.moves != 1 {
+		t.Fatal(a, g.data)
+	}
+}
+
+func TestWorkFolderRecognizesLegacyMovieAndKeepsRemake(t *testing.T) {
+	original := pan115.File{ID: "20", Name: "Film (1998)", Directory: true}
+	remake := pan115.File{ID: "21", Name: "Film (2025) [tmdbid=25]", Directory: true}
+	found, ok := previousWorkFolder("Film (1998) [tmdbid=12]", []pan115.File{remake, original})
+	if !ok || found.ID != original.ID {
+		t.Fatal(found, ok)
+	}
+	a := Action{ID: "81", TargetName: "Film (1998) [tmdbid=12] - 4K.mkv", Media: download.MediaContext{Type: "movie", Title: "Film", Year: 1998}}
+	if !sameEdition(&a, pan115.File{ID: "80", Name: "Film (1998) - 720P.mp4"}) || sameEdition(&a, pan115.File{ID: "79", Name: "Film (2025) - 720P.mp4"}) {
+		t.Fatal("incorrect movie replacement")
 	}
 }

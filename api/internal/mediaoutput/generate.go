@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,40 +42,39 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 	}
 	byPath := map[string]Output{}
 	for _, o := range previous {
-		if old, ok := byPath[o.Path]; !ok || o.STRMReady && !old.STRMReady {
+		if old, ok := byPath[o.Path]; !ok || o.STRMReady && (!old.STRMReady || o.UpdatedAt > old.UpdatedAt) {
 			byPath[o.Path] = o
 		}
 	}
-	lookup := s.Store.OrganizeLookup(account)
 	visited := map[string]bool{}
-	total := 0
-	var walk func(string, []string, int) error
-	walk = func(id string, parts []string, depth int) error {
+	var walk func(string, []string) error
+	walk = func(id string, parts []string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if depth > 16 || visited[id] {
-			return fmt.Errorf("来源目录过深或重复")
+		if visited[id] {
+			return fmt.Errorf("来源目录重复")
 		}
 		visited[id] = true
 		files, e := gateway.ListFiles(id)
 		if e != nil {
 			return pan115.SafeError(e)
 		}
+		names := strmNames(files, filepath.Join(append([]string{c.OutputDir}, parts...)...), byPath)
 		for _, file := range files {
-			total++
-			if total > 10000 {
-				return fmt.Errorf("单次扫描超过 10000 个文件，请缩小来源目录")
-			}
 			if file.ParentID != id {
 				return fmt.Errorf("来源文件父目录不匹配")
 			}
 			if file.Directory {
 				if _, e = SafePath(c.OutputDir, append(parts, file.Name)...); e != nil {
-					return e
+					s.progress("strm", status, file.Name, e, false)
+					continue
 				}
-				if e = walk(file.ID, append(append([]string{}, parts...), file.Name), depth+1); e != nil {
-					return e
+				if e = walk(file.ID, append(append([]string{}, parts...), file.Name)); e != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.progress("strm", status, file.Name, e, false)
 				}
 				continue
 			}
@@ -82,28 +82,19 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 				continue
 			}
 			status.Scanned++
-			filename := strings.TrimSuffix(file.Name, filepath.Ext(file.Name)) + ".strm"
+			filename := names[file.ID]
 			local, e := SafePath(c.OutputDir, append(parts, filename)...)
 			if e != nil {
 				s.progress("strm", status, file.Name, e, false)
 				continue
 			}
 			m := download.MediaContext{}
-			binding, lookupErr := lookup(ctx, file)
-			if lookupErr != nil {
-				s.progress("strm", status, file.Name, lookupErr, false)
-				continue
-			}
-			if file.Size <= 0 || !pan115.ValidDirectory(file.ID) || file.ID == "0" {
+			if !pan115.ValidDirectory(file.ID) || file.ID == "0" {
 				s.progress("strm", status, file.Name, fmt.Errorf("视频文件尚未就绪"), false)
 				continue
 			}
-			if binding.Ready && binding.Size > 0 && (binding.Size != file.Size || binding.SHA1 != "" && !strings.EqualFold(binding.SHA1, file.SHA1)) {
-				s.progress("strm", status, file.Name, fmt.Errorf("文件与下载记录不一致，请先核对来源"), false)
-				continue
-			}
-			if lookupErr == nil {
-				m = binding.Media
+			if old, ok := byPath[local]; ok && old.File.ID == file.ID {
+				m = old.Media
 			}
 			if m.Title == "" {
 				m.Title, m.Type, m.Year = organize.Guess(file.Name, "auto")
@@ -114,19 +105,19 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			if m.Type == "" {
 				m.Type = "movie"
 			}
-			parsed, parseErr := organize.FileMedia(m, file.Name)
-			if parseErr != nil {
-				s.progress("strm", status, file.Name, parseErr, false)
-				continue
+			if parsed, err := organize.FileMedia(m, file.Name); err == nil {
+				m = parsed
 			}
-			m = parsed
 			o := Output{AccountID: account, File: file, Media: m, Root: filepath.Clean(c.OutputDir), Path: local, SourceID: c.SourceID, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 			if old, ok := byPath[local]; ok && old.File.ID == file.ID && old.File.Size == file.Size && old.File.SHA1 == file.SHA1 {
+				if old.Scraped {
+					o.Media = old.Media
+				}
 				o.Scraped = old.Scraped
 				o.ScrapeAttempted = old.ScrapeAttempted
 			}
 			body := strings.TrimRight(c.BaseURL, "/") + "/api/stream/115/" + file.ID + "?token=" + s.Store.OutputToken(o) + "\n"
-			created, e := WriteNew(local, []byte(body))
+			created, e := writeSTRM(local, []byte(body))
 			o.STRMReady = e == nil
 			if e != nil {
 				o.Error = e.Error()
@@ -138,5 +129,45 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 		}
 		return nil
 	}
-	return walk(c.SourceID, nil, 0)
+	return walk(c.SourceID, nil)
+}
+
+// Assign the usual stem.strm to one video per stem. Keep its existing owner
+// when the drive contains another container format of the same name.
+func strmNames(files []pan115.File, dir string, previous map[string]Output) map[string]string {
+	groups := map[string][]pan115.File{}
+	names := map[string]string{}
+	used := map[string]bool{}
+	for _, f := range files {
+		if f.Directory || !organize.IsVideo(f.Name) {
+			continue
+		}
+		name := strings.TrimSuffix(f.Name, filepath.Ext(f.Name)) + ".strm"
+		key := strings.ToLower(name)
+		used[key] = true
+		groups[key] = append(groups[key], f)
+	}
+	for _, group := range groups {
+		sort.Slice(group, func(i, j int) bool { return group[i].ID < group[j].ID })
+		owner := 0
+		for i, f := range group {
+			name := strings.TrimSuffix(f.Name, filepath.Ext(f.Name)) + ".strm"
+			if previous[filepath.Join(dir, name)].File.ID == f.ID {
+				owner = i
+				break
+			}
+		}
+		for i, f := range group {
+			base := strings.TrimSuffix(f.Name, filepath.Ext(f.Name))
+			if i != owner {
+				base = f.Name
+				for used[strings.ToLower(base+".strm")] {
+					base += "-" + f.ID
+				}
+				used[strings.ToLower(base+".strm")] = true
+			}
+			names[f.ID] = base + ".strm"
+		}
+	}
+	return names
 }

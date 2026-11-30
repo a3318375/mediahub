@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"mediahub/internal/anime"
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
 )
@@ -60,7 +61,7 @@ func TestShareTransferConfirmsNewIDsAndDoesNotExposePassword(t *testing.T) {
 	}
 	tick(t, s)
 	v := read(t, db, task.ID)
-	if v.State != "completed" || len(v.Artifacts) != 2 || v.Artifacts[0].ID == "7" || base.submits != 0 || base.queries != 0 || g.receives != 1 {
+	if len(g.children["100"]) != 2 || v.State != "completed" || len(v.Artifacts) != 2 || v.Artifacts[0].ID == "7" || base.submits != 0 || base.queries != 0 || g.receives != 1 {
 		t.Fatal(v, g.receives, base.submits, base.queries)
 	}
 	next, created, err := s.Enqueue(shareRequest())
@@ -72,7 +73,7 @@ func TestShareTransferConfirmsNewIDsAndDoesNotExposePassword(t *testing.T) {
 		t.Fatal("both transfers should be recorded", g.receives)
 	}
 }
-func TestShareUncertainPartialTransferOnlyReconciles(t *testing.T) {
+func TestShareUncertainTransferKeepsReceiptAndAllowsANewAttempt(t *testing.T) {
 	db, s, base, _ := setup(t)
 	g := &shareGateway{gateway: base, partial: true, source: map[string][]pan115.File{"0": {{ID: "7", Name: "movie.mkv", Size: 4, SHA1: "abc"}, {ID: "8", Name: "movie.ass", Size: 1}}}}
 	s.Factory = func(context.Context, string) (pan115.Gateway, error) { return g, nil }
@@ -88,11 +89,13 @@ func TestShareUncertainPartialTransferOnlyReconciles(t *testing.T) {
 	if g.receives != 1 {
 		t.Fatal("uncertain transfer resubmitted")
 	}
-	g.children["500"] = append(g.children["500"], pan115.File{ID: "702", ParentID: "500", Name: "movie.ass", Size: 1})
-	tick(t, s)
-	if v := read(t, db, task.ID); v.State != "completed" || g.receives != 1 {
-		t.Fatal(v, g.receives)
+	if task := read(t, db, task.ID); task.State != "failed" || task.Error == "" {
+		t.Fatal(task)
 	}
+	if _, created, err := s.Enqueue(shareRequest()); err != nil || !created {
+		t.Fatal("new attempt", created, err)
+	}
+
 }
 func TestShareSelectionIdentityAndURLValidation(t *testing.T) {
 	for _, raw := range []string{"https://evil.test/s/fixture", "https://115.com/s/fixture/extra", "https://user@115.com/s/fixture", "javascript:alert(1)"} {
@@ -120,7 +123,11 @@ func TestWholeShareDiscoversAndPersistsSelectionInBackground(t *testing.T) {
 	r.WholeShare = true
 	r.FileIDs = nil
 	// The bare storage key is also the format of existing NAS records.
-	r.Reference.Source = "tv_replacement"
+	sub, err := db.CreateAnime(anime.Draft{Title: "剧集", Season: 1, BangumiID: "8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Reference.Source, r.Reference.SourceID = "anime_subscription", sub.ID
 	task, created, e := s.Enqueue(r)
 	if e != nil || !created || len(task.FileIDs) != 0 || !task.WholeShare {
 		t.Fatalf("%+v %v", task, e)
@@ -153,7 +160,7 @@ func TestWholeShareDiscoversAndPersistsSelectionInBackground(t *testing.T) {
 	}
 	r.DirectoryID = "100"
 	r.Reference = shareRequest().Reference
-	r.Reference.Source = "tv_replacement"
+	r.Reference.Source, r.Reference.SourceID = "anime_subscription", sub.ID
 	if again, created, err := s.Enqueue(r); err != nil || created || again.ID != task.ID {
 		t.Fatal("background retry switched to a later manual transfer", again, err)
 	}

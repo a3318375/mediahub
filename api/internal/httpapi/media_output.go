@@ -16,7 +16,7 @@ import (
 func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	jobs := mediaoutput.New(a.store, a.downloads.Factory)
 	jobs.Resolve = a.outputMetadata
-	jobs.Report = func(message string) { _ = a.store.RecordLog("媒体处理", "INFO", message) }
+	jobs.Report = func(level, message string) { _ = a.store.RecordLog("媒体处理", level, message) }
 	a.background.Go(func(ctx context.Context) { jobs.Run(ctx) })
 	v1.GET("/processing/:kind/config", func(c *gin.Context) {
 		kind := c.Param("kind")
@@ -151,7 +151,7 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 			if err != nil {
 				return "", &streamResolveError{502, "获取 115 播放地址失败"}
 			}
-			if source.Directory || source.ID != id || source.Size != output.File.Size || !strings.EqualFold(source.SHA1, output.File.SHA1) {
+			if source.Directory || source.ID != id || output.File.Size > 0 && source.Size != output.File.Size || output.File.SHA1 != "" && !strings.EqualFold(source.SHA1, output.File.SHA1) {
 				return "", &streamResolveError{409, "来源文件已变化，请重新生成 STRM"}
 			}
 			if !pan115.ValidStreamURL(location.URL) {
