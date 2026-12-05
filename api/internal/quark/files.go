@@ -99,19 +99,19 @@ func (f *Files) CreateDirectory(parent, name string) (pan115.File, error) {
 	return f.GetFile(result.ID)
 }
 func (f *Files) RenameFile(id, name string) error {
-	return f.mutate("file/rename", map[string]any{"fid": id, "file_name": name})
+	_, err := f.client.request(f.ctx, drive+"file/rename", nil, map[string]string{"fid": id, "file_name": name}, nil)
+	return safe(err)
 }
 func (f *Files) MoveFile(id, parent string) error {
-	return f.mutate("file/move", map[string]any{"action_type": 1, "filelist": []string{id}, "exclude_fids": []string{}, "to_pdir_fid": parent})
-}
-func (f *Files) mutate(endpoint string, body any) error {
+	body := map[string]any{"action_type": 1, "filelist": []string{id}, "exclude_fids": []string{}, "to_pdir_fid": parent}
 	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
 	var task struct {
-		ID string `json:"task_id"`
+		ID     string `json:"task_id"`
+		Finish bool   `json:"finish"`
 	}
-	_, err := f.client.request(ctx, drive+endpoint, nil, body, &task)
-	if err != nil || task.ID == "" {
+	_, err := f.client.request(ctx, drive+"file/move", nil, body, &task)
+	if err != nil || task.Finish || task.ID == "" {
 		return safe(err)
 	}
 	for {
@@ -154,33 +154,45 @@ func (c *Client) Playback(ctx context.Context, id string) (string, error) {
 	return "", errors.New("夸克尚未提供可用的转码播放地址")
 }
 
-// A parent containing the system share folder would also collect personal saves.
-// A dedicated child of that folder is safe as long as it is distinct from the library.
+// Check folder identities without listing the contents of personal shares.
 func (f *Files) ValidateDirectories(source, target string) error {
+	if err := f.excludeSystemFolder(source, target); err != nil {
+		return err
+	}
+	if err := f.checkAncestors(source, target); err != nil {
+		return err
+	}
+	return f.checkAncestors(target, source)
+}
+
+func (f *Files) excludeSystemFolder(roots ...string) error {
 	system, err := f.client.SystemFolder(f.ctx)
 	if err != nil {
 		return err
 	}
-	if source == system.ID {
-		return errors.New("请选择 MediaHub 专用待整理目录，夸克默认分享目录包含个人转存")
-	}
-	for _, pair := range [][2]string{{system.ID, source}, {source, target}, {target, source}} {
-		id, excluded := pair[0], pair[1]
-		seen := map[string]bool{}
-		for id != "" && id != "0" {
-			if seen[id] || id == excluded {
-				return errors.New("待整理目录必须独立，不能包含默认分享目录，也不能与已整理目录重叠")
-			}
-			seen[id] = true
-			item, err := f.GetFile(id)
-			if err != nil {
-				return err
-			}
-			if !item.Directory {
-				return errors.New("请选择夸克目录")
-			}
-			id = item.ParentID
+	return f.checkAncestors(system.ID, roots...)
+}
+func (f *Files) checkAncestors(id string, excluded ...string) error {
+	seen := map[string]bool{}
+	for id != "" && id != "0" {
+		if seen[id] {
+			return errors.New("夸克目录层级异常")
 		}
+		seen[id] = true
+		for _, root := range excluded {
+			if id == root {
+				return errors.New("请选择独立的待整理和已整理目录，两个目录不能相互包含，也不能包含夸克默认分享目录")
+			}
+		}
+		folder, err := f.GetFile(id)
+		if err != nil {
+			return err
+		}
+		if !folder.Directory {
+			return errors.New("请选择夸克目录")
+		}
+		id = folder.ParentID
 	}
 	return nil
 }
+func (f *Files) ValidateLibrary(id string) error { return f.excludeSystemFolder(id) }

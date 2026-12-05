@@ -127,6 +127,9 @@ func (c *Client) request(ctx context.Context, endpoint string, query url.Values,
 		if *envelope.Code != 0 {
 			return 0, &Rejected{*envelope.Code}
 		}
+		if resp.StatusCode == http.StatusOK && out == nil {
+			return envelope.Metadata.Total, nil
+		}
 		if resp.StatusCode == 200 && len(envelope.Data) != 0 && json.Unmarshal(envelope.Data, out) == nil {
 			return envelope.Metadata.Total, nil
 		}

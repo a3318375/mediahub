@@ -291,6 +291,16 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 			}
 		}
 		if _, e = s.preview(ctx, r.ID, date, true); e != nil {
+			if s.Quark && ctx.Err() == nil {
+				mode := "manual"
+				if date != "" {
+					mode = "scheduled"
+				}
+				_, saveErr := s.Store.CreateOrganizePlan(Plan{Rule: r, State: "failed", Mode: mode, RunDate: date, Error: e.Error()})
+				if saveErr != nil {
+					return saveErr
+				}
+			}
 			return e
 		}
 	}

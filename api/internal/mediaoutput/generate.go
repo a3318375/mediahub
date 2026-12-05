@@ -182,7 +182,11 @@ func (s *Service) source(ctx context.Context, c Config) (string, pan115.FileRead
 		if client.AccountID() != c.AccountID {
 			return "", nil, fmt.Errorf("夸克账号与整理目录不匹配")
 		}
-		return c.AccountID, client.Files(ctx), nil
+		files := client.Files(ctx)
+		if err := files.ValidateLibrary(c.SourceID); err != nil {
+			return "", nil, err
+		}
+		return c.AccountID, files, nil
 	}
 	cookie, err := s.Store.ReadSecret("115", "115.cookie")
 	if err != nil {

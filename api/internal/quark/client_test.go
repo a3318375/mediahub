@@ -167,9 +167,22 @@ func TestInboxScope(t *testing.T) {
 	for _, tc := range []struct {
 		source, target string
 		valid          bool
-	}{{"system", "library", false}, {"personal", "library", false}, {"inbox", "nested", false}, {"nested", "inbox", false}, {"inbox", "library", true}, {"inbox", "", true}} {
+	}{{"system", "library", false}, {"inbox", "system", false}, {"inbox", "personal", false}, {"personal", "library", false}, {"inbox", "nested", false}, {"nested", "inbox", false}, {"inbox", "library", true}, {"inbox", "", true}} {
 		if err := f.ValidateDirectories(tc.source, tc.target); (err == nil) != tc.valid {
 			t.Fatalf("%+v: %v", tc, err)
 		}
+	}
+}
+
+func TestRenameAcknowledgementWithoutData(t *testing.T) {
+	client, _ := New("example=value")
+	client.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/1/clouddrive/file/rename" {
+			t.Fatal("unexpected path", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":0}`))}, nil
+	})
+	if err := client.Files(context.Background()).RenameFile("video", "movie.mkv"); err != nil {
+		t.Fatal(err)
 	}
 }
