@@ -8,6 +8,7 @@ import (
 
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
+	"mediahub/internal/quark"
 )
 
 var ErrNotFound = errors.New("organize record not found")
@@ -94,12 +95,20 @@ func ValidateRule(r Rule) error {
 	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 200 {
 		return fmt.Errorf("规则名称需为 1–200 字符")
 	}
-	if !pan115.ValidDirectory(r.SourceID) || r.SourceID == "0" {
+	validID := pan115.ValidDirectory
+	if strings.HasPrefix(r.AccountID, "quark:") {
+		validID = quark.ValidID
+	}
+	if !validID(r.SourceID) || r.SourceID == "0" {
 		return fmt.Errorf("请选择具体的未整理目录")
 	}
 	count := 0
 	for _, id := range r.Targets() {
-		if !pan115.ValidDirectory(id) || id == "0" || id == r.SourceID {
+		if r.Simple && id == "" && strings.HasPrefix(r.AccountID, "quark:") && !r.Enabled && r.Cron == "" {
+			count++
+			continue
+		}
+		if !validID(id) || id == "0" || id == r.SourceID {
 			return fmt.Errorf("目标需为具体目录，且不能与来源相同")
 		}
 		count++

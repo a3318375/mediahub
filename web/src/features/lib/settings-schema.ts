@@ -14,6 +14,7 @@ export const schemas: Record<SettingsSection, Schema[]> = {
     ["115.cookie", "115 Cookie", "", "secret"],
     ["115.downloadDirectory", "默认下载目录", ""],
   ],
+  quark: [["quark.cookie", "夸克网页版 Cookie", "", "secret"]],
   organize: [
     ["organize.enabled", "启用整理", true],
     ["organize.sourcePaths", "来源路径", ""],

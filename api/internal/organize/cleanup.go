@@ -11,6 +11,9 @@ type emptyDirectoryGateway interface {
 }
 
 func (s *Service) cleanupEmptyDirectories(ctx context.Context, g pan115.FileGateway, rule Rule) error {
+	if s.Quark {
+		return nil
+	}
 	remover, ok := g.(emptyDirectoryGateway)
 	if !ok {
 		return fmt.Errorf("115 空目录清理不可用")

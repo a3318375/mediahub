@@ -10,9 +10,28 @@ import (
 	"fmt"
 	"mediahub/internal/mediaoutput"
 	"mediahub/internal/organize"
+	"mediahub/internal/quark"
 )
 
 func (s *Store) outputDefaults(kind string, c mediaoutput.Config) (mediaoutput.Config, error) {
+	if kind == "quark-strm" {
+		r, err := s.QuarkOrganizeRule()
+		if err != nil && !errors.Is(err, organize.ErrNotFound) {
+			return c, err
+		}
+		cookie, err := s.ReadSecret("quark", "quark.cookie")
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return c, err
+		}
+		client, e := quark.New(cookie)
+		if e != nil || client.AccountID() != r.AccountID {
+			return (mediaoutput.Config{}).RuntimeDefaults(kind), nil
+		}
+		if c.AccountID != "" && c.AccountID != r.AccountID {
+			c = mediaoutput.Config{}
+		}
+		c.AccountID, c.SourceID = r.AccountID, r.TargetID
+	}
 	c = c.RuntimeDefaults(kind)
 	if kind == "strm" && c.SourceID == "" {
 		rule, err := s.SimpleOrganizeRule()

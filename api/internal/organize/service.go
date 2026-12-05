@@ -6,6 +6,7 @@ import (
 	"log"
 	"mediahub/internal/download"
 	"mediahub/internal/pan115"
+	"mediahub/internal/quark"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ type Repository interface {
 	OrganizeLookup(string) Lookup
 }
 type Service struct {
+	Quark   bool
 	Resolve func(context.Context, download.MediaContext, pan115.File) (download.MediaContext, error)
 	Store   Repository
 	Factory download.Factory
@@ -33,6 +35,23 @@ type Service struct {
 }
 
 func (s *Service) gateway(ctx context.Context, account string) (pan115.FileGateway, error) {
+	if s.Quark != strings.HasPrefix(account, "quark:") {
+		return nil, fmt.Errorf("整理规则不属于当前网盘")
+	}
+	if s.Quark {
+		cookie, err := s.Store.ReadSecret("quark", "quark.cookie")
+		if err != nil {
+			return nil, fmt.Errorf("请先配置夸克 Cookie")
+		}
+		client, err := quark.New(cookie)
+		if err != nil {
+			return nil, err
+		}
+		if account != client.AccountID() {
+			return nil, fmt.Errorf("夸克账号已变更，请重新保存整理目录")
+		}
+		return client.Files(ctx), nil
+	}
 	cookie, e := s.Store.ReadSecret("115", "115.cookie")
 	if e != nil {
 		return nil, e
@@ -73,6 +92,11 @@ func (s *Service) preview(ctx context.Context, id, date string, execute bool) (P
 	g, e := s.gateway(ctx, r.AccountID)
 	if e != nil {
 		return Plan{}, e
+	}
+	if files, ok := g.(*quark.Files); ok {
+		if e := files.ValidateDirectories(r.SourceID, r.TargetID); e != nil {
+			return Plan{}, e
+		}
 	}
 	lookup := s.Store.OrganizeLookup(r.AccountID)
 	lookupFile := func(ctx context.Context, f pan115.File) (Binding, error) {
@@ -186,8 +210,14 @@ func (s *Service) Run(ctx context.Context, report func(string)) {
 		}
 		// Continue persisted work immediately; the minute ticker only schedules new runs.
 		active, activeErr := s.Store.OrganizePlans(true)
-		if activeErr == nil && len(active) > 0 && ctx.Err() == nil {
-			s.trace("整理计划尚未完成 active_plans=%d，立即继续，不等待分钟调度", len(active))
+		count := 0
+		for _, p := range active {
+			if strings.HasPrefix(p.Rule.AccountID, "quark:") == s.Quark {
+				count++
+			}
+		}
+		if activeErr == nil && count > 0 && ctx.Err() == nil {
+			s.trace("整理计划尚未完成 active_plans=%d，立即继续，不等待分钟调度", count)
 			if e != nil {
 				select {
 				case <-ctx.Done():
@@ -213,7 +243,7 @@ func (s *Service) Tick(ctx context.Context) error {
 }
 
 func (s *Service) tick(ctx context.Context, manual bool) error {
-	if notifier, ok := s.Store.(interface{ NotifyProcessing() }); ok {
+	if notifier, ok := s.Store.(interface{ NotifyProcessing() }); ok && !s.Quark {
 		defer notifier.NotifyProcessing()
 	}
 	s.mu.Lock()
@@ -232,6 +262,9 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 		activeRules[plan.Rule.ID] = true
 	}
 	for _, r := range rules {
+		if strings.HasPrefix(r.AccountID, "quark:") != s.Quark || s.Quark && r.TargetID == "" {
+			continue
+		}
 		date := DueSlot(r, now)
 		force := manual && r.Simple
 		if date == "" && !force || activeRules[r.ID] {
@@ -266,6 +299,9 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 		return e
 	}
 	for _, p := range plans {
+		if strings.HasPrefix(p.Rule.AccountID, "quark:") != s.Quark {
+			continue
+		}
 		if err := s.runPlan(ctx, p); err != nil {
 			return err
 		}
@@ -292,7 +328,7 @@ func (s *Service) runPlan(ctx context.Context, p Plan) error {
 	g, e := s.gateway(ctx, p.Rule.AccountID)
 	if e != nil {
 		p.State = "paused"
-		p.Error = "115 账号或连接异常，请核对后恢复"
+		p.Error = "网盘账号或连接异常，请核对后恢复"
 		if e = s.Store.SaveOrganizePlan(p); e != nil {
 			return e
 		}
@@ -446,7 +482,15 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 	if e != nil {
 		return pan115.SafeError(e)
 	}
-	if err := s.prepareReplacements(p, a, list); err != nil {
+	if s.Quark {
+		for _, other := range list {
+			if other.ID != f.ID && (strings.EqualFold(other.Name, a.TargetName) || sameEdition(a, other)) {
+				a.State = "conflict"
+				a.Error = "目标已有同名文件或同一版本，已保留两份文件"
+				return s.save(p)
+			}
+		}
+	} else if err := s.prepareReplacements(p, a, list); err != nil {
 		return err
 	}
 	stage := len(a.Replaced) > 0 || f.Name == ".mediahub-"+a.ID+".incoming"

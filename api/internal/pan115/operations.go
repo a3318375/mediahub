@@ -3,7 +3,7 @@ package pan115
 import "fmt"
 
 type FileGateway interface {
-	Gateway
+	FileReader
 	CreateDirectory(parent, name string) (File, error)
 	RenameFile(id, name string) error
 	MoveFile(id, parent string) error

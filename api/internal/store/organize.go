@@ -24,9 +24,13 @@ func organizeID() string {
 	return hex.EncodeToString(b)
 }
 func (s *Store) SimpleOrganizeRule() (organize.Rule, error) {
+	return s.simpleRule(false)
+}
+func (s *Store) QuarkOrganizeRule() (organize.Rule, error) { return s.simpleRule(true) }
+func (s *Store) simpleRule(isQuark bool) (organize.Rule, error) {
 	var raw string
 	var r organize.Rule
-	e := s.db.QueryRow(`SELECT data FROM organize_rules WHERE json_extract(data,'$.simple')=1 LIMIT 1`).Scan(&raw)
+	e := s.db.QueryRow(`SELECT data FROM organize_rules WHERE json_extract(data,'$.simple')=1 AND (COALESCE(json_extract(data,'$.accountId'),'') LIKE 'quark:%')=? LIMIT 1`, isQuark).Scan(&raw)
 	if errors.Is(e, sql.ErrNoRows) {
 		return r, organize.ErrNotFound
 	}
@@ -320,4 +324,8 @@ func (s *Store) OrganizeLookup(account string) organize.Lookup {
 		}
 		return organize.Binding{Media: found}, nil
 	}
+}
+
+func (s *Store) LatestOrganizePlan(rule, account string) (organize.Plan, error) {
+	return scanOrganize(s.db.QueryRow(`SELECT data,revision FROM organize_plans WHERE rule_id=? AND json_extract(data,'$.rule.accountId')=? ORDER BY rowid DESC LIMIT 1`, rule, account))
 }

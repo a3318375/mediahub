@@ -200,3 +200,14 @@ CREATE TABLE IF NOT EXISTS comic_metadata_tags (
  namespace TEXT NOT NULL, tag TEXT NOT NULL,
  PRIMARY KEY(item_id,revision,namespace,tag)
 );
+
+CREATE TABLE IF NOT EXISTS quark_transfers (
+ account_key TEXT NOT NULL,
+ share_id TEXT NOT NULL,
+ state TEXT NOT NULL,
+ task_id TEXT NOT NULL DEFAULT '',
+ destination TEXT NOT NULL,
+ file_ids TEXT NOT NULL DEFAULT '[]',
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY(account_key, share_id)
+);

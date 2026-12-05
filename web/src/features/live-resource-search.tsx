@@ -2,7 +2,7 @@ import {copyText} from '@/lib/clipboard';
 import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from './controls';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Copy, Download, RefreshCw } from 'lucide-react';
-import { is115ShareURL } from '@/lib/download-api';
+import { is115ShareURL, isQuarkShareURL } from '@/lib/download-api';
 import type { DownloadMediaContext, DownloadReference } from '@/lib/download-api';
 import { resourceHealthKey, useResourceHealth } from './use-resource-health';
 import { normalizeResources } from './lib/media-service';
@@ -20,6 +20,56 @@ import { NoResults, SectionHeading } from './ui';
 
 const healthLabels: Record<string, string> = { ok: '有效', bad: '失效', locked: '需要提取码', unsupported: '暂不支持', uncertain: '待确认' };
 type SavedSearch = { query: string; result: Resources; cloud: string; media?: DownloadMediaContext };
+
+function QuarkShareButton({ api, link }: { api: LiveApi; link: Resource }) {
+  const [state, setState] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function transfer() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setMessage('');
+    try {
+      const checkOnly = ['submitting', 'running', 'paused'].includes(state);
+      let task = await api.quarkTransfer(link.url, link.password ?? '', checkOnly, controller.signal, state === 'unknown', state === 'completed');
+      for (let i = 0; i < 10 && ['submitting', 'running'].includes(task.state); i++) {
+        setMessage('夸克正在转存…');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        controller.signal.throwIfAborted();
+        task = await api.quarkTransfer(link.url, '', true, controller.signal);
+      }
+      setState(task.state);
+      switch (task.state) {
+        case 'completed': setMessage(task.destination ? '已保存到「' + task.destination + '」' : '已保存到夸克网盘'); break;
+        case 'failed': setMessage('夸克转存失败，可重新转存。'); break;
+        case 'paused': setMessage('任务已暂停，请在夸克网盘查看。'); break;
+        case 'unknown': setMessage('夸克未返回回执。请查看网盘，确认文件未保存后再重试。'); break;
+        default: setMessage('夸克仍在转存，可稍后查询。');
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) setMessage(requestError(reason));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  const labels: Record<string, string> = {
+    completed: '再次转存到夸克', unknown: '已核对网盘，重新转存', failed: '重新转存到夸克',
+    paused: '查询夸克转存进度', running: '查询夸克转存进度', submitting: '查询夸克转存进度',
+  };
+  return <>
+    <Button size="sm" loading={busy} disabled={busy} onClick={() => void transfer()}>
+      <Download size={14} aria-hidden="true" />{labels[state] ?? '转存到夸克'}
+    </Button>
+    {message && <small role="status">{message}</small>}
+  </>;
+}
 
 export function LiveResourceSearch({ api, account, active, initialQuery, media, backLabel, onBack, notify }: {
   api: LiveApi; account: string; active: boolean; initialQuery: string; media?: DownloadMediaContext;
@@ -192,6 +242,7 @@ export function LiveResourceSearch({ api, account, active, initialQuery, media, 
                   <div className="row resource-result-actions">
                     <Button size="sm" variant="ghost" disabled={Boolean(checking)} onClick={() => void check(link)}>{checking === link.url ? '检测中…' : '检测链接'}</Button>
                     <Button size="sm" variant="secondary" onClick={() => void copy(link.url + (link.password ? ' 提取码：' + link.password : ''), '链接')}><Copy size={14} aria-hidden="true" />复制链接</Button>
+                    {isQuarkShareURL(link.url) && <QuarkShareButton api={api} link={link} />}
                     {(magnet || is115ShareURL(link.url)) && <Button size="sm" loading={transferringUrl === link.url}
                       disabled={!magnet && Boolean(transferringUrl) && transferringUrl !== link.url}
                       onClick={() => magnet ? setOfflineResource(link) : void transferShare(link)}>

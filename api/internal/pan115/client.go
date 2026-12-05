@@ -84,9 +84,12 @@ type RemoteTask struct {
 	FileID, DirectoryID string
 }
 type Gateway interface {
-	CheckAccount() error
+	FileReader
 	OfflineTasks() ([]RemoteTask, error)
 	Submit(magnet, directory string) (string, error)
+}
+type FileReader interface {
+	CheckAccount() error
 	GetFile(id string) (File, error)
 	ListFiles(directory string) ([]File, error)
 }

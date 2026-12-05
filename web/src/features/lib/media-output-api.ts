@@ -1,4 +1,4 @@
-export type OutputKind = "strm" | "scraping";
+export type OutputKind = "strm" | "quark-strm" | "scraping";
 
 export type OutputConfig = {sourceId: string; outputDir: string; baseUrl: string; cron: string};
 

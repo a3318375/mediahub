@@ -15,16 +15,16 @@ import (
 // Lookup supplies cached metadata for a file found on the drive.
 type Lookup func(context.Context, pan115.File) (Binding, error)
 
-func Preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup) (Plan, error) {
+func Preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup) (Plan, error) {
 	return preview(ctx, g, r, lookup, nil, false)
 }
 
 // PreviewFiles verifies only known pending artifacts instead of crawling the drive.
-func PreviewFiles(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candidates []pan115.File) (Plan, error) {
+func PreviewFiles(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, candidates []pan115.File) (Plan, error) {
 	return preview(ctx, g, r, lookup, candidates, true)
 }
 
-func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candidates []pan115.File, targeted bool) (Plan, error) {
+func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, candidates []pan115.File, targeted bool) (Plan, error) {
 	p := Plan{Rule: r, State: "preview", Actions: []Action{}, Issues: []Issue{}}
 	if err := ValidateRule(r); err != nil {
 		return p, err
@@ -84,7 +84,7 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 		}
 		for _, f := range list {
 			if f.ParentID != id {
-				return fmt.Errorf("115 文件父目录不匹配")
+				return fmt.Errorf("网盘文件父目录不匹配")
 			}
 			if f.Directory {
 				if r.Recursive && !targets[f.ID] && !legacyReplacementDir.MatchString(f.Name) {
@@ -131,7 +131,7 @@ func preview(ctx context.Context, g pan115.Gateway, r Rule, lookup Lookup, candi
 					listing = map[string]pan115.File{}
 					for _, item := range items {
 						if item.ParentID != candidate.ParentID {
-							return p, fmt.Errorf("115 文件父目录不匹配")
+							return p, fmt.Errorf("网盘文件父目录不匹配")
 						}
 						listing[item.ID] = item
 					}

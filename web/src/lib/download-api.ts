@@ -155,6 +155,17 @@ export const downloadApi = {
     ),
 }
 
+export function isQuarkShareURL(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim())
+    return ["https:", "http:"].includes(url.protocol) && url.host === "pan.quark.cn" &&
+      !url.username && !url.password && /^\/s\/[a-zA-Z0-9_-]{1,64}\/?$/.test(url.pathname) &&
+      ["", "#/list/share", "#/list/share/"].includes(url.hash)
+  } catch {
+    return false
+  }
+}
+
 export function is115ShareURL(raw: string): boolean {
   try {
     const url = new URL(raw.trim())

@@ -325,6 +325,7 @@ var secretSettingNames = map[string]bool{
 	"tmdb.apiKey":                 true,
 	"emby.apiKey":                 true,
 	"115.cookie":                  true,
+	"quark.cookie":                true,
 	"notifications.botToken":      true,
 	"notifications.webhookSecret": true,
 }

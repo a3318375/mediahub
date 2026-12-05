@@ -36,6 +36,7 @@ type API struct {
 	organizer       *organize.Service
 	downloads       *download.Service
 	animeUpdater    *animesync.Updater
+	quarkSettingsMu sync.Mutex
 	credentialMu    sync.Mutex
 	tmdbFingerprint [32]byte
 	discoveryMu     sync.Mutex
@@ -142,6 +143,7 @@ func NewRouterWithBackground(db *store.Store, updater *animesync.Updater, downlo
 	api.mountComics(v1)
 	api.mountSubsonic(router, v1)
 	api.mountDownloads(v1)
+	api.mountQuark(v1)
 	api.mountOrganize(v1)
 	api.mountMediaOutput(router, v1)
 	if len(resourceSearch) > 0 && resourceSearch[0] != nil {
@@ -485,7 +487,7 @@ func fail(c *gin.Context, status int, message string) {
 
 func validSection(section string) bool {
 	switch section {
-	case "tmdb", "emby", "115", "organize", "search", "pansou", "notifications", "subsonic", "menus":
+	case "tmdb", "emby", "115", "quark", "organize", "search", "pansou", "notifications", "subsonic", "menus":
 		return true
 	default:
 		return false
@@ -522,6 +524,14 @@ func (a *API) putSettings(c *gin.Context) {
 	}
 	if body.Values == nil {
 		body.Values = map[string]json.RawMessage{}
+	}
+	if section == "quark" {
+		a.quarkSettingsMu.Lock()
+		defer a.quarkSettingsMu.Unlock()
+		if err := a.validateQuarkSettings(c.Request.Context(), body.Values, body.ClearSecrets); err != nil {
+			fail(c, 400, err.Error())
+			return
+		}
 	}
 	if section == "subsonic" {
 		if err := a.validateSubsonicSettings(body.Values); err != nil {

@@ -14,6 +14,7 @@ import (
 )
 
 type Service struct {
+	Quark   bool
 	Store   Repository
 	Factory download.Factory
 	Resolve MetadataResolver
@@ -69,7 +70,13 @@ func (s *Service) trigger(kind, slot string) error {
 	}
 }
 func (s *Service) Run(ctx context.Context) {
-	for _, kind := range []string{"strm", "scraping"} {
+	scheduled := "strm"
+	kinds := []string{"strm", "scraping"}
+	if s.Quark {
+		scheduled = "quark-strm"
+		kinds = []string{scheduled}
+	}
+	for _, kind := range kinds {
 		_, status, err := s.Store.OutputJob(kind)
 		if err == nil && (status.State == "running" || status.State == "queued") {
 			status.State = "interrupted"
@@ -87,13 +94,13 @@ func (s *Service) Run(ctx context.Context) {
 			s.execute(ctx, kind)
 		case <-timer.C:
 			now := time.Now()
-			c, status, err := s.Store.OutputJob("strm")
-			if err != nil || c.Validate("strm") != nil || c.Cron == "" {
+			c, status, err := s.Store.OutputJob(scheduled)
+			if err != nil || c.Validate(scheduled) != nil || c.Cron == "" {
 				continue
 			}
 			slot := organize.DueSlot(organize.Rule{Enabled: true, Cron: c.Cron}, now)
 			if slot != "" && slot != status.LastSlot {
-				if err = s.trigger("strm", slot); err != nil && s.Report != nil {
+				if err = s.trigger(scheduled, slot); err != nil && s.Report != nil {
 					s.Report("ERROR", "STRM 调度失败："+err.Error())
 				}
 			}
@@ -112,7 +119,7 @@ func (s *Service) execute(parent context.Context, kind string) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
 	if err = c.Validate(kind); err == nil {
-		if kind == "strm" {
+		if kind == "strm" || kind == "quark-strm" {
 			err = s.generate(ctx, c, &status)
 		} else {
 			err = s.scrape(ctx, c, &status)
@@ -135,7 +142,7 @@ func (s *Service) execute(parent context.Context, kind string) {
 		} else if status.Failed > 0 {
 			level = "WARN"
 		}
-		s.Report(level, fmt.Sprintf("%s：完成 %d，跳过 %d，失败 %d%s", map[string]string{"strm": "STRM 生成", "scraping": "刮削"}[kind], status.Completed, status.Skipped, status.Failed, func() string {
+		s.Report(level, fmt.Sprintf("%s：完成 %d，跳过 %d，失败 %d%s", map[string]string{"quark-strm": "夸克 STRM 生成", "strm": "STRM 生成", "scraping": "刮削"}[kind], status.Completed, status.Skipped, status.Failed, func() string {
 			if err != nil {
 				return "；" + err.Error()
 			}

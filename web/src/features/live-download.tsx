@@ -7,22 +7,24 @@ import { requestError, type LiveApi } from './live-api';
 
 export type DownloadResource = { title: string; url: string; password?: string; reference: DownloadReference };
 
-export function DirectoryPicker({ api, choose, close, title = '选择 115 目标文件夹' }: {
-  api: LiveApi; choose: (folder: DownloadFile) => void; close: () => void; title?: string;
+type Folder = Pick<DownloadFile, 'id' | 'name' | 'directory'>;
+
+export function DirectoryPicker({ api, list = api.downloadDirectories, choose, close, title = '选择 115 目标文件夹' }: {
+  api: LiveApi; list?: (parentId: string, signal: AbortSignal) => Promise<{ items: Folder[] }>; choose: (folder: Folder) => void; close: () => void; title?: string;
 }) {
-  const [path, setPath] = useState<DownloadFile[]>([]);
-  const [items, setItems] = useState<DownloadFile[]>();
+  const [path, setPath] = useState<Folder[]>([]);
+  const [items, setItems] = useState<Folder[]>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const folder = path.at(-1);
   useEffect(() => scheduleRequest(() => {
     const controller = new AbortController();
     setItems(undefined); setError('');
-    api.downloadDirectories(folder?.id ?? '0', controller.signal).then(result => {
+    list(folder?.id ?? '0', controller.signal).then(result => {
       if (!controller.signal.aborted) setItems((result.items ?? []).filter(item => item.directory));
     }).catch(reason => { if (!controller.signal.aborted) setError(requestError(reason)); });
     return () => controller.abort();
-  }), [api, folder?.id, retry]);
+  }), [list, folder?.id, retry]);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent title={title}>
       <div className="stack">

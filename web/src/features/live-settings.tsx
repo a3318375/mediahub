@@ -13,7 +13,7 @@ import { SectionHeading } from './ui';
 import { options } from './model';
 
 type Values = Record<string, SettingValue>;
-type Field = { key: string; label: string; initial?: string | boolean | number; secret?: boolean; readOnly?: boolean; choices?: string[]; directory?: boolean };
+type Field = { key: string; label: string; initial?: string | boolean | number; secret?: boolean; readOnly?: boolean; choices?: string[]; directory?: boolean | 'quark' };
 type Source = {
   id: string;
   title?: string;
@@ -40,6 +40,7 @@ const basicSources: Source[] = [
   section('tmdb', schemaFields('tmdb'), '影视元数据与评分'),
   section('emby', schemaFields('emby'), 'Emby 媒体库'),
   section('115', schemaFields('115'), '115 网盘'),
+  section('quark', schemaFields('quark'), '夸克网盘'),
   {
     id: 'library', title: '音乐与书库地址',
     fields: [
@@ -62,7 +63,7 @@ const basicSources: Source[] = [
 const searchSources = [section('search', schemaFields('search'))];
 const notificationSources = [section('notifications', schemaFields('notifications'))];
 const organizeSources: Source[] = [{
-  id: 'organize',
+  id: 'organize', title: '115 网盘',
   fields: [
     { key: 'sourceId', label: '来源目录（115）', directory: true }, { key: 'targetId', label: '输出目录（115）', directory: true },
     { key: 'cron', label: '定时规则（北京时间）' },
@@ -78,7 +79,22 @@ const organizeSources: Source[] = [{
       cron: String(next.cron ?? ''),
     }) });
   },
+}, {
+  id: 'quark-organize', title: '夸克网盘',
+  fields: [
+    {key:'quarkSource', label:'MediaHub 专用待整理目录（夸克转存至此）', directory:'quark'},
+    {key:'quarkTarget', label:'已整理目录（夸克）', directory:'quark'},
+    {key:'quarkCron', label:'定时整理（北京时间）'},
+  ],
+  load: async (api,signal) => quarkOrganizeValues(await api.quarkOrganizeConfig(signal)),
+  save: async (api,changes,{values}) => {
+    const next={...values,...changes};
+    return quarkOrganizeValues(await api.saveQuarkOrganize({sourceId:String(next.quarkSource).trim(),targetId:String(next.quarkTarget ?? '').trim(),cron:String(next.quarkCron ?? '').trim()}));
+  },
 }];
+function quarkOrganizeValues(config: Awaited<ReturnType<LiveApi['quarkOrganizeConfig']>>) {
+  return valuesOnly({quarkSource:config.sourceId || '', quarkTarget:config.targetId || '',quarkCron:config.cron || ''});
+}
 function outputSources(kind: 'strm' | 'scraping'): Source[] {
   return [{
     id: kind,
@@ -96,7 +112,23 @@ function outputSources(kind: 'strm' | 'scraping'): Source[] {
     },
   }];
 }
-const strmSources = outputSources('strm');
+function quarkOutputValues(config: Awaited<ReturnType<LiveApi['outputConfig']>>['config']) {
+  return valuesOnly({quarkLibrary:config.sourceId || '',quarkOutput:config.outputDir,quarkAddress:config.baseUrl,quarkSchedule:config.cron});
+}
+const strmSources: Source[] = [{...outputSources('strm')[0],title:'115 网盘'},{
+  id:'quark-strm',title:'夸克网盘',
+  fields:[
+    {key:'quarkLibrary',label:'来源目录（随夸克已整理目录更新）',readOnly:true},
+    {key:'quarkOutput',label:'夸克 STRM 输出目录'},
+    {key:'quarkAddress',label:'播放服务地址（播放器可访问的 MediaHub 地址）'},
+    {key:'quarkSchedule',label:'定时生成（北京时间）'},
+  ],
+  load:async (api,signal)=>quarkOutputValues((await api.outputConfig('quark-strm',signal)).config),
+  save:async (api,changes,{values})=>{
+    const next={...values,...changes};
+    return quarkOutputValues((await api.saveOutputConfig('quark-strm',{sourceId:String(next.quarkLibrary),outputDir:String(next.quarkOutput),baseUrl:String(next.quarkAddress).trim(),cron:String(next.quarkSchedule).trim()})).config);
+  },
+}];
 const scrapingSources = outputSources('scraping');
 
 function ServerSettingsForm({ api, sources, title, description, onSaved }: {
@@ -206,6 +238,8 @@ function ServerSettingsForm({ api, sources, title, description, onSaved }: {
       : <p role="status">正在读取配置…</p> : <>
         {sources.map(source => <div key={source.id} className="settings-service">
           {source.title && <h3>{source.title}</h3>}
+          {source.id === 'quark' && source.fields.some(f => f.key === 'quark.cookie') && loaded[source.id].configuredSecrets.includes('quark.cookie') &&
+            !draft['quark.cookie'] && <small className="muted">已连接（保存时已验证）</small>}
           <div className="field-grid">{source.fields.map(field => renderField(source, field))}</div>
         </div>)}
         <div className="settings-save" data-dirty={changes.length > 0 || undefined}>
@@ -214,7 +248,7 @@ function ServerSettingsForm({ api, sources, title, description, onSaved }: {
           {saved && <span role="status" className="muted">已保存到服务器</span>}
         </div>
       </>}
-  </form>{picking && <DirectoryPicker api={api} title={'选择' + picking.label} close={() => setPicking(undefined)} choose={folder => {
+  </form>{picking && <DirectoryPicker api={api} list={picking.directory === 'quark' ? api.quarkDirectories : api.downloadDirectories} title={'选择' + picking.label} close={() => setPicking(undefined)} choose={folder => {
     edit(picking.key, folder.id); setPicking(undefined);
   }} />}</>;
 }
@@ -227,8 +261,8 @@ export function LiveSettings({ api, user, onUser, onSession, menuSources, onMenu
   const [menus] = useState(() => [section('menus', menuSources.map(({ id, label }) => ({ key: 'menus.' + id, label, initial: true })))]);
   return <SettingsLayout panels={{
     menus: <ServerSettingsForm api={api} title="菜单管理" description="选择侧边栏显示的模块。" sources={menus} onSaved={onMenus} />,
-    basic: <ServerSettingsForm api={api} title="基础配置" description="配置 Emby、TMDB、115 和漫画服务，查看音乐及书库地址。" sources={basicSources} />,
-    organize: <ServerSettingsForm api={api} title="媒体整理" description="填写 115 目录 ID 或链接，留空定时规则可停用定时整理。" sources={organizeSources} />,
+    basic: <ServerSettingsForm api={api} title="基础配置" description="配置 Emby、TMDB、网盘和漫画服务，查看音乐及书库地址。" sources={basicSources} />,
+    organize: <ServerSettingsForm api={api} title="媒体整理" description="两个网盘各自扫描待整理目录。夸克可先只配置待整理目录用于转存；选择已整理目录后可手动整理或设置定时规则。" sources={organizeSources} />,
     strm: <ServerSettingsForm api={api} title="STRM 生成" description="配置生成目录、播放地址和定时规则。" sources={strmSources} />,
     scraping: <ServerSettingsForm api={api} title="元数据刮削" description="配置服务端手动刮削的目录。" sources={scrapingSources} />,
     rules: <ServerSettingsForm api={api} title="搜索规则" sources={searchSources} />,

@@ -163,6 +163,11 @@ export function createLiveApi(token: string, onExpired: () => void) {
       { method: id ? 'PUT' : 'POST', body }),
     refreshTV: (id: string) => call<TV>('/api/v1/subscriptions/tv/' + encodeURIComponent(id) + '/refresh', { method: 'POST', timeoutMs: 95_000 }),
     removeTV: (id: string) => call<void>('/api/v1/subscriptions/tv/' + encodeURIComponent(id), { method: 'DELETE' }),
+    quarkDirectories: (parentId: string, signal: AbortSignal) =>
+      get<{ items: Pick<DownloadFile, 'id' | 'name' | 'directory'>[] }>('/api/v1/quark/directories?' + new URLSearchParams({ parentId }), signal),
+    quarkTransfer: (url: string, password: string, checkOnly: boolean, signal: AbortSignal, retryUnknown = false, repeat = false) =>
+      call<{ state: 'submitting' | 'running' | 'completed' | 'unknown' | 'failed' | 'paused'; destination?: string }>('/api/v1/quark/transfers',
+        { method: 'POST', body: { url, password, checkOnly, retryUnknown, repeat }, signal, timeoutMs: 45_000 }),
     createDownload: async (body: DownloadRequest) => {
       const { media, source } = body.reference;
       if (!body.directoryId && source === 'media_search' && media.title && !(media.provider && media.providerId && media.type)) {
@@ -259,6 +264,10 @@ export function createLiveApi(token: string, onExpired: () => void) {
     searchResources: (query: string, source: string, selection: ResourceSearchMeta['selection'], signal: AbortSignal) =>
       call<{ data: Resources }>('/api/v1/resources/search',
         { method: 'POST', body: { ...selection, query, source, mode: 'merge', refresh: false }, signal }),
+    quarkOrganizeConfig: (signal: AbortSignal) => get<OrganizeConfig>('/api/v1/quark/organize/config', signal),
+    saveQuarkOrganize: (body: Pick<OrganizeConfig,'sourceId'|'targetId'|'cron'>) => call<OrganizeConfig>('/api/v1/quark/organize/config', {method:'PUT', body}),
+    quarkOrganizeStatus: (signal: AbortSignal) => get<{configured:boolean; state:string; scanned?:number; completed?:number; error?:string; issues?:string[]}>('/api/v1/quark/organize/status',signal),
+    runQuarkOrganize: () => call<{message:string}>('/api/v1/quark/organize/run',{method:'POST'}),
     organizeConfig: (signal: AbortSignal) => get<OrganizeConfig>('/api/v1/organize/config', signal),
     saveOrganizeConfig: (body: Pick<OrganizeConfig, 'sourceId' | 'targetId' | 'cron'>) =>
       call<OrganizeConfig>('/api/v1/organize/config', { method: 'PUT', body }),

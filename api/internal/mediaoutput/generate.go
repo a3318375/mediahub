@@ -11,20 +11,17 @@ import (
 	"mediahub/internal/download"
 	"mediahub/internal/organize"
 	"mediahub/internal/pan115"
+	"mediahub/internal/quark"
 )
 
 func (s *Service) generate(ctx context.Context, c Config, status *Status) error {
-	cookie, err := s.Store.ReadSecret("115", "115.cookie")
-	if err != nil {
-		return fmt.Errorf("读取 115 凭据失败")
-	}
-	account, err := pan115.AccountID(cookie)
+	account, gateway, err := s.source(ctx, c)
 	if err != nil {
 		return err
 	}
-	gateway, err := s.Factory(ctx, cookie)
-	if err != nil {
-		return pan115.SafeError(err)
+	drive, kind, validID := "115", "strm", pan115.ValidDirectory
+	if s.Quark {
+		drive, kind, validID = "quark", "quark-strm", quark.ValidID
 	}
 	if err = gateway.CheckAccount(); err != nil {
 		return pan115.SafeError(err)
@@ -67,14 +64,14 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			}
 			if file.Directory {
 				if _, e = SafePath(c.OutputDir, append(parts, file.Name)...); e != nil {
-					s.progress("strm", status, file.Name, e, false)
+					s.progress(kind, status, file.Name, e, false)
 					continue
 				}
 				if e = walk(file.ID, append(append([]string{}, parts...), file.Name)); e != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					s.progress("strm", status, file.Name, e, false)
+					s.progress(kind, status, file.Name, e, false)
 				}
 				continue
 			}
@@ -85,12 +82,12 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			filename := names[file.ID]
 			local, e := SafePath(c.OutputDir, append(parts, filename)...)
 			if e != nil {
-				s.progress("strm", status, file.Name, e, false)
+				s.progress(kind, status, file.Name, e, false)
 				continue
 			}
 			m := download.MediaContext{}
-			if !pan115.ValidDirectory(file.ID) || file.ID == "0" {
-				s.progress("strm", status, file.Name, fmt.Errorf("视频文件尚未就绪"), false)
+			if !validID(file.ID) || file.ID == "0" {
+				s.progress(kind, status, file.Name, fmt.Errorf("视频文件尚未就绪"), false)
 				continue
 			}
 			if old, ok := byPath[local]; ok && old.File.ID == file.ID {
@@ -116,7 +113,7 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 				o.Scraped = old.Scraped
 				o.ScrapeAttempted = old.ScrapeAttempted
 			}
-			body := strings.TrimRight(c.BaseURL, "/") + "/api/stream/115/" + file.ID + "?token=" + s.Store.OutputToken(o) + "\n"
+			body := strings.TrimRight(c.BaseURL, "/") + "/api/stream/" + drive + "/" + file.ID + "?token=" + s.Store.OutputToken(o) + "\n"
 			created, e := writeSTRM(local, []byte(body))
 			o.STRMReady = e == nil
 			if e != nil {
@@ -125,7 +122,7 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			if saveErr := s.Store.SaveOutput(o); saveErr != nil {
 				return saveErr
 			}
-			s.progress("strm", status, file.Name, e, created)
+			s.progress(kind, status, file.Name, e, created)
 		}
 		return nil
 	}
@@ -170,4 +167,34 @@ func strmNames(files []pan115.File, dir string, previous map[string]Output) map[
 		}
 	}
 	return names
+}
+
+func (s *Service) source(ctx context.Context, c Config) (string, pan115.FileReader, error) {
+	if s.Quark {
+		cookie, err := s.Store.ReadSecret("quark", "quark.cookie")
+		if err != nil {
+			return "", nil, fmt.Errorf("读取夸克凭据失败")
+		}
+		client, err := quark.New(cookie)
+		if err != nil {
+			return "", nil, err
+		}
+		if client.AccountID() != c.AccountID {
+			return "", nil, fmt.Errorf("夸克账号与整理目录不匹配")
+		}
+		return c.AccountID, client.Files(ctx), nil
+	}
+	cookie, err := s.Store.ReadSecret("115", "115.cookie")
+	if err != nil {
+		return "", nil, fmt.Errorf("读取 115 凭据失败")
+	}
+	account, err := pan115.AccountID(cookie)
+	if err != nil {
+		return "", nil, err
+	}
+	gateway, err := s.Factory(ctx, cookie)
+	if err != nil {
+		return "", nil, pan115.SafeError(err)
+	}
+	return account, gateway, nil
 }

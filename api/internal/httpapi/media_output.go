@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"mediahub/internal/mediaoutput"
 	"mediahub/internal/pan115"
+	"mediahub/internal/quark"
 )
 
 func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
@@ -18,9 +19,13 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	jobs.Resolve = a.outputMetadata
 	jobs.Report = func(level, message string) { _ = a.store.RecordLog("媒体处理", level, message) }
 	a.background.Go(func(ctx context.Context) { jobs.Run(ctx) })
+	quarkJobs := mediaoutput.New(a.store, nil)
+	quarkJobs.Quark = true
+	quarkJobs.Report = jobs.Report
+	a.background.Go(quarkJobs.Run)
 	v1.GET("/processing/:kind/config", func(c *gin.Context) {
 		kind := c.Param("kind")
-		if kind != "strm" && kind != "scraping" {
+		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
 			fail(c, 404, "任务类型不存在")
 			return
 		}
@@ -33,7 +38,7 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	})
 	v1.PUT("/processing/:kind/config", a.requireUser(), func(c *gin.Context) {
 		kind := c.Param("kind")
-		if kind != "strm" && kind != "scraping" {
+		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
 			fail(c, 404, "任务类型不存在")
 			return
 		}
@@ -44,6 +49,14 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 			return
 		}
 		config.OutputDir = strings.TrimSpace(config.OutputDir)
+		if kind == "quark-strm" {
+			current, _, err := a.store.OutputJob(kind)
+			if err != nil {
+				fail(c, 500, "读取夸克目录失败")
+				return
+			}
+			config.AccountID, config.SourceID = current.AccountID, current.SourceID
+		}
 		config = config.RuntimeDefaults(kind)
 		config.Cron = strings.TrimSpace(config.Cron)
 		if err := config.Validate(kind); err != nil {
@@ -62,7 +75,7 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	})
 	v1.POST("/processing/:kind/run", func(c *gin.Context) {
 		kind := c.Param("kind")
-		if kind != "strm" && kind != "scraping" {
+		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
 			fail(c, 404, "任务类型不存在")
 			return
 		}
@@ -85,32 +98,54 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 				return
 			}
 		}
-		if err := jobs.Trigger(kind); err != nil {
+		worker := jobs
+		if kind == "quark-strm" {
+			worker = quarkJobs
+		}
+		if err := worker.Trigger(kind); err != nil {
 			fail(c, 422, err.Error())
 			return
 		}
-		c.JSON(202, gin.H{"message": map[string]string{"strm": "已触发 STRM 生成任务。", "scraping": "已触发手动刮削任务。"}[kind]})
+		c.JSON(202, gin.H{"message": map[string]string{"quark-strm": "已触发夸克 STRM 生成任务。", "strm": "已触发 STRM 生成任务。", "scraping": "已触发手动刮削任务。"}[kind]})
 	})
 
 	// Signed file links grant access only to successfully generated files, never arbitrary IDs.
 	streamLinks := &streamLinkCache{}
 	streamSlots := make(chan struct{}, 4)
+	quarkSlots := make(chan struct{}, 4)
 	stream := func(c *gin.Context) {
+		provider := "115"
+		slots := streamSlots
+		validID := pan115.ValidDirectory
+		if c.FullPath() == "/api/stream/quark/:id" {
+			provider = "quark"
+			validID = quark.ValidID
+			slots = quarkSlots
+		}
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("Referrer-Policy", "no-referrer")
 		id, token := c.Param("id"), c.Query("token")
-		if !pan115.ValidDirectory(id) || len(token) != 64 {
+		if !validID(id) || len(token) != 64 {
 			fail(c, 403, "播放链接无效")
 			return
 		}
-		cookie, err := a.store.ReadSecret("115", "115.cookie")
+		cookie, err := a.store.ReadSecret(provider, provider+".cookie")
 		if err != nil {
-			fail(c, 503, "115 服务未配置")
+			fail(c, 503, "网盘服务未配置")
 			return
 		}
-		account, err := pan115.AccountID(cookie)
+		var account string
+		var client *quark.Client
+		if provider == "quark" {
+			client, err = quark.New(cookie)
+			if err == nil {
+				account = client.AccountID()
+			}
+		} else {
+			account, err = pan115.AccountID(cookie)
+		}
 		if err != nil {
-			fail(c, 503, "115 账号不可用")
+			fail(c, 503, "网盘账号不可用")
 			return
 		}
 		output, err := a.store.StreamOutput(account, id, token)
@@ -126,14 +161,28 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 		requestContext := c.Request.Context()
 		link, err := streamLinks.resolve(requestContext, []any{cookie, account, id, ua, output.File.Size, output.File.SHA1}, func() (string, error) {
 			select {
-			case streamSlots <- struct{}{}:
-				defer func() { <-streamSlots }()
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
 			default:
 				return "", &streamResolveError{429, "播放地址解析繁忙，请稍后重试"}
 			}
 			// Shared resolution survives a cancelled HEAD/range probe, but is bounded.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(requestContext), 30*time.Second)
 			defer cancel()
+			if client != nil {
+				source, err := client.Files(ctx).GetFile(id)
+				if err != nil {
+					return "", &streamResolveError{502, err.Error()}
+				}
+				if source.Directory || source.Size != output.File.Size || (output.File.SHA1 != "" && !strings.EqualFold(source.SHA1, output.File.SHA1)) {
+					return "", &streamResolveError{409, "夸克文件已变化，请重新生成 STRM"}
+				}
+				link, err := client.Playback(ctx, id)
+				if err != nil {
+					return "", &streamResolveError{502, err.Error()}
+				}
+				return link, nil
+			}
 			gateway, err := a.downloads.Factory(ctx, cookie)
 			if err != nil {
 				return "", &streamResolveError{502, "连接 115 失败"}
@@ -178,4 +227,6 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	}
 	router.GET("/api/stream/115/:id", stream)
 	router.HEAD("/api/stream/115/:id", stream)
+	router.GET("/api/stream/quark/:id", stream)
+	router.HEAD("/api/stream/quark/:id", stream)
 }

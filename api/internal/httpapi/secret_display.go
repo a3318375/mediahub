@@ -31,6 +31,13 @@ func (a *API) revealSetting(c *gin.Context) {
 	c.JSON(200, gin.H{"value": value})
 }
 func (a *API) settingsResponse(c *gin.Context, section string, values map[string]any, secrets []string) {
+	if section == "quark" {
+		if values["quark.targetAccount"] != values["quark.account"] || len(secrets) == 0 {
+			delete(values, "quark.targetDirectory")
+		}
+		delete(values, "quark.account")
+		delete(values, "quark.targetAccount")
+	}
 	masks, e := a.store.ReadSettingMasks(section, secrets)
 	if e != nil {
 		fail(c, 500, "读取凭证显示信息失败")

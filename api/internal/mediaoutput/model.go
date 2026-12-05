@@ -12,9 +12,11 @@ import (
 	"mediahub/internal/media"
 	"mediahub/internal/organize"
 	"mediahub/internal/pan115"
+	"mediahub/internal/quark"
 )
 
 type Config struct {
+	AccountID string `json:"accountId,omitempty"`
 	SourceID  string `json:"sourceId"`
 	OutputDir string `json:"outputDir"`
 	BaseURL   string `json:"baseUrl"`
@@ -31,10 +33,18 @@ func (c Config) Validate(kind string) error {
 		}
 		return nil
 	}
-	if kind != "strm" {
+	if kind != "strm" && kind != "quark-strm" {
 		return fmt.Errorf("任务类型无效")
 	}
-	if !pan115.ValidDirectory(c.SourceID) || c.SourceID == "0" {
+	if kind == "quark-strm" {
+		if !quark.ValidID(c.SourceID) || c.SourceID == "0" || !strings.HasPrefix(c.AccountID, "quark:") {
+			return fmt.Errorf("请先为当前夸克账号配置已整理目录")
+		}
+		other := (Config{}).RuntimeDefaults("strm").OutputDir
+		if pathContains(other, c.OutputDir) || pathContains(c.OutputDir, other) {
+			return fmt.Errorf("夸克 STRM 输出目录需与 115 STRM 目录独立")
+		}
+	} else if !pan115.ValidDirectory(c.SourceID) || c.SourceID == "0" {
 		return fmt.Errorf("请选择具体的 115 来源目录")
 	}
 	u, err := url.Parse(c.BaseURL)
@@ -90,3 +100,8 @@ type Repository interface {
 	NotifyProcessing()
 }
 type MetadataResolver func(context.Context, download.MediaContext, pan115.File) (Metadata, error)
+
+func pathContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

@@ -22,7 +22,7 @@ const states: Record<string, [string, Tone]> = {
   queued: ['排队中', 'neutral'], preparing: ['准备中', 'info'], submitting: ['提交中', 'info'],
   submitted: ['已提交', 'info'], downloading: ['下载中', 'info'], awaiting_files: ['等待文件', 'warning'],
   completed: ['已完成', 'success'], failed: ['失败', 'danger'], cancelled: ['已停止跟踪', 'neutral'],
-  unknown: ['待确认', 'warning'], running: ['执行中', 'info'], interrupted: ['已中断', 'warning'],
+  paused: ['已暂停','warning'], unknown: ['待确认', 'warning'], running: ['执行中', 'info'], interrupted: ['已中断', 'warning'],
   completed_with_issues: ['部分完成', 'warning'],
 };
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
@@ -199,6 +199,54 @@ function ProcessingRecords({ mode, items, emptyMessage }: { mode: Mode; items: O
   ]} /></div>;
 }
 
+function QuarkProcessing({api,mode}:{api:LiveApi;mode:'organize'|'strm'}) {
+  const [result,setResult]=useState<Awaited<ReturnType<LiveApi['quarkOrganizeStatus']>>>();
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>scheduleRequest(()=>{
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    async function load(){
+      try {
+        if(mode==='organize'){
+          const status=await api.quarkOrganizeStatus(controller.signal);
+          if(!controller.signal.aborted)setResult(status);
+        }else{
+          const job=await api.outputConfig('quark-strm',controller.signal);
+          if(!controller.signal.aborted)setResult({configured:job.configured,...job.status});
+        }
+      }catch(reason){if(!controller.signal.aborted)setError(requestError(reason));}
+      if(!controller.signal.aborted)timer=setTimeout(load,10_000);
+    }
+    void load();
+    return ()=>{controller.abort();clearTimeout(timer);};
+  }),[api,mode,revision]);
+  async function run(){
+    setBusy(true);setError('');setNotice('');
+    try{
+      const response=mode==='organize'?await api.runQuarkOrganize():await api.runProcessing('quark-strm');
+      setNotice(response.message);setRevision(value=>value+1);
+    }catch(reason){setError(requestError(reason));}
+    finally{setBusy(false);}
+  }
+  const running=result?.state==='running'||result?.state==='queued';
+  return <section className="panel processing-job">
+    <div className="row"><strong>夸克网盘</strong>
+      {result && result.state!=='idle' && <TaskState state={result.state}/>}
+      <Button size="sm" variant="secondary" disabled={!result?.configured||busy||running} onClick={()=>void run()}>
+        {mode==='organize'?'整理夸克待整理目录':'生成夸克 STRM'}
+      </Button>
+    </div>
+    {result && !result.configured && <small className="muted">请先在全局设置中配置夸克{mode==='organize'?'整理目录':'播放服务地址与来源目录'}。</small>}
+    {result?.scanned!==undefined && <small>上次任务扫描 {result.scanned} 项，完成 {result.completed ?? 0} 项</small>}
+    {(error || result?.error) && <p role="alert">{error || result?.error}</p>}
+    {Boolean(result?.issues?.length) && <details><summary>查看未完成原因</summary><ul>{result?.issues?.map((issue,i)=><li key={i}>{issue}</li>)}</ul></details>}
+    {notice && <small role="status">{notice}</small>}
+  </section>;
+}
+
 function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
   const [items, setItems] = useState<OrganizeMediaItem[]>();
   const [tasks, setTasks] = useState<DownloadTask[]>();
@@ -264,7 +312,7 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
       ]} value={kind} onValueChange={setKind} /></div>
       <div className="row processing-actions">
         <Button variant="ghost" size="sm" aria-label="刷新状态" title="刷新状态" disabled={loading || busy} onClick={refresh}><RefreshCw size={16} aria-hidden="true" /></Button>
-        <Button size="sm" disabled={!configured || loading || busy || running} onClick={() => void run()}>{busy ? '正在触发…' : running ? '执行中…' : runLabels[mode]}</Button>
+        <Button size="sm" disabled={!configured || loading || busy || running} onClick={() => void run()}>{busy ? '正在触发…' : running ? '执行中…' : (mode==='organize'|| mode==='strm'?'115 · ':'') + runLabels[mode]}</Button>
       </div>
     </div>
     {errors.map(error => <p key={error} role="alert" className="processing-error">{error}</p>)}
@@ -277,6 +325,7 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
       {status.error && <p className="processing-error">{status.error}</p>}
       {!!status.issues?.length && <details><summary>查看未完成原因</summary><ul>{status.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul></details>}
     </div>}
+    {(mode==='organize'||mode==='strm') && <QuarkProcessing api={api} mode={mode}/>}
     <ProcessingRecords mode={mode} items={visible} emptyMessage={items ? (kind !== 'all' || query.trim() ? '没有符合条件的作品' : '暂无作品处理记录') : loading ? '正在读取最近记录…' : '暂时无法读取作品记录'} />
     {mode === 'downloads' && <DownloadQueue api={api} tasks={tasks ?? []} refresh={refresh}
       onDeleted={id => setTasks(current => current?.filter(task => task.id !== id))} />}
