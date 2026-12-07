@@ -120,8 +120,8 @@ const strmSources: Source[] = [{...outputSources('strm')[0],title:'115 网盘'},
   fields:[
     {key:'quarkLibrary',label:'来源目录（随夸克已整理目录更新）',readOnly:true},
     {key:'quarkOutput',label:'夸克 STRM 输出目录'},
-    {key:'quarkAddress',label:'播放服务地址（播放器可访问的 MediaHub 地址）'},
     {key:'quarkSchedule',label:'定时生成（北京时间）'},
+    {key:'quarkAddress',label:'播放服务地址（播放器可访问的 MediaHub 地址）'},
   ],
   load:async (api,signal)=>quarkOutputValues((await api.outputConfig('quark-strm',signal)).config),
   save:async (api,changes,{values})=>{
