@@ -1,9 +1,11 @@
 package mediaoutput
 
 import (
+	"context"
 	"encoding/xml"
 	"mediahub/internal/download"
 	"mediahub/internal/media"
+	"mediahub/internal/organize"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -100,5 +102,43 @@ func TestOutputImagesOnlyUseSupportedHTTPSHosts(t *testing.T) {
 	}
 	if u, err := ImageURL("/poster.jpg"); err != nil || u != "https://image.tmdb.org/t/p/original/poster.jpg" {
 		t.Fatalf("TMDB path was not normalized: %s %v", u, err)
+	}
+}
+
+type selectionRepo struct {
+	offsetOutputStore
+	selection organize.Drives
+	status    Status
+}
+
+func (r *selectionRepo) OutputJob(string) (Config, Status, error) {
+	return Config{Drives: r.selection}, r.status, nil
+}
+func (r *selectionRepo) SaveOutputStatus(_ string, s Status) error { r.status = s; return nil }
+
+func TestSTRMSelectionGuardsManualScheduledAndQueuedWork(t *testing.T) {
+	for _, tc := range []struct {
+		kind   string
+		drives organize.Drives
+	}{
+		{"strm", organize.Drives{"quark"}}, {"quark-strm", organize.Drives{"115"}}, {"strm", organize.Drives{}},
+	} {
+		r := &selectionRepo{selection: tc.drives}
+		s := New(r, nil)
+		for _, slot := range []string{"", "scheduled"} {
+			err := s.trigger(tc.kind, slot)
+			if err == nil || !strings.Contains(err.Error(), "未勾选") || r.status.State != "" {
+				t.Fatalf("%s %v %+v", tc.kind, err, r.status)
+			}
+		}
+		s.execute(context.Background(), tc.kind)
+		if r.status.State != "skipped" {
+			t.Fatalf("%s: %+v", tc.kind, r.status)
+		}
+	}
+	for _, kind := range []string{"strm", "quark-strm"} {
+		if !(Config{}).Selected(kind) {
+			t.Fatalf("missing selection disabled %s", kind)
+		}
 	}
 }

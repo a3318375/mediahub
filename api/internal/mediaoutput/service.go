@@ -34,6 +34,9 @@ func (s *Service) trigger(kind, slot string) error {
 	if err != nil {
 		return err
 	}
+	if !c.Selected(kind) {
+		return fmt.Errorf("此网盘未勾选 STRM 生成")
+	}
 	if err = c.Validate(kind); err != nil {
 		return err
 	}
@@ -95,7 +98,7 @@ func (s *Service) Run(ctx context.Context) {
 		case <-timer.C:
 			now := time.Now()
 			c, status, err := s.Store.OutputJob(scheduled)
-			if err != nil || c.Validate(scheduled) != nil || c.Cron == "" {
+			if err != nil || !c.Selected(scheduled) || c.Validate(scheduled) != nil || c.Cron == "" {
 				continue
 			}
 			slot := organize.DueSlot(organize.Rule{Enabled: true, Cron: c.Cron}, now)
@@ -110,6 +113,13 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) execute(parent context.Context, kind string) {
 	c, old, err := s.Store.OutputJob(kind)
 	if err != nil {
+		return
+	}
+	if !c.Selected(kind) {
+		old.State = "skipped"
+		old.Error = "此网盘未勾选 STRM 生成"
+		old.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		_ = s.Store.SaveOutputStatus(kind, old)
 		return
 	}
 	status := Status{State: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), LastSlot: old.LastSlot, Issues: []string{}}

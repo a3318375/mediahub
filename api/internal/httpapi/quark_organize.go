@@ -12,6 +12,7 @@ import (
 
 func (a *API) mountQuarkOrganize(group *gin.RouterGroup) {
 	worker := &organize.Service{Store: a.store, Quark: true, Resolve: a.resolveOrganizeMedia}
+	a.quarkOrganizer = worker
 	a.background.Go(func(ctx context.Context) {
 		worker.Run(ctx, func(msg string) { _ = a.store.RecordLog("夸克整理", "ERROR", msg) })
 	})
@@ -36,9 +37,9 @@ func (a *API) mountQuarkOrganize(group *gin.RouterGroup) {
 	group.PUT("/organize/config", a.requireUser(), func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 		var body struct {
-			SourceID string `json:"sourceId"`
-			TargetID string `json:"targetId"`
-			Cron     string `json:"cron"`
+			SourceID string  `json:"sourceId"`
+			TargetID string  `json:"targetId"`
+			Cron     *string `json:"cron"`
 		}
 		if c.ShouldBindJSON(&body) != nil {
 			fail(c, 400, "夸克整理设置格式无效")
@@ -51,7 +52,10 @@ func (a *API) mountQuarkOrganize(group *gin.RouterGroup) {
 			fail(c, 422, err.Error())
 			return
 		}
-		cron := strings.TrimSpace(body.Cron)
+		cron := ""
+		if body.Cron != nil {
+			cron = strings.TrimSpace(*body.Cron)
+		}
 		r := organize.Rule{Name: "夸克媒体整理", Simple: true, Recursive: true, KeepQuality: true, TypeHint: "auto", SourceID: body.SourceID, TargetID: body.TargetID, AccountID: client.AccountID(), Cron: cron, Enabled: cron != ""}
 		if err = organize.ValidateRule(r); err != nil {
 			fail(c, 422, err.Error())
@@ -69,6 +73,9 @@ func (a *API) mountQuarkOrganize(group *gin.RouterGroup) {
 			return
 		}
 		r.ID = old.ID
+		if body.Cron == nil && old.AccountID == r.AccountID && r.TargetID != "" {
+			r.Cron, r.Enabled = old.Cron, old.Enabled
+		}
 		saved, err := a.store.SaveOrganizeRule(r)
 		if err != nil {
 			organizeFailure(c, err)
@@ -119,13 +126,10 @@ func (a *API) mountQuarkOrganize(group *gin.RouterGroup) {
 		c.JSON(200, gin.H{"configured": true, "state": plan.State, "completed": completed, "scanned": len(plan.Actions) + len(plan.Issues), "issues": issues, "error": plan.Error})
 	})
 	group.POST("/organize/run", func(c *gin.Context) {
-		r, err := a.store.QuarkOrganizeRule()
-		client, e := a.quarkClient()
-		if err != nil || e != nil || r.TargetID == "" || r.AccountID != client.AccountID() {
-			fail(c, 422, "请先为当前夸克账号配置整理目录")
+		if err := a.triggerOrganize("quark"); err != nil {
+			fail(c, 422, err.Error())
 			return
 		}
-		worker.Trigger()
 		c.JSON(202, gin.H{"message": "已触发夸克整理，仅扫描专用待整理目录。"})
 	})
 }

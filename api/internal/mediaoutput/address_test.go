@@ -19,9 +19,15 @@ func TestAutomaticPlaybackAddressUsesBackendPort(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		expected = `D:\tmp\res\strm`
 	}
-	c = (Config{OutputDir: "custom"}).RuntimeDefaults("strm")
-	if c.OutputDir != expected {
-		t.Fatalf("STRM output must be fixed: %q", c.OutputDir)
+	for _, kind := range []string{"strm", "quark-strm", "strm-shared"} {
+		c = (Config{}).RuntimeDefaults(kind)
+		if c.OutputDir != expected {
+			t.Fatalf("%s default directory = %q", kind, c.OutputDir)
+		}
+		c.OutputDir = expected + "-custom"
+		if c.RuntimeDefaults(kind).OutputDir != c.OutputDir {
+			t.Fatalf("%s lost configured directory", kind)
+		}
 	}
 	if (Config{OutputDir: "custom"}).RuntimeDefaults("scraping").OutputDir != "custom" {
 		t.Fatal("scraping directory was changed")

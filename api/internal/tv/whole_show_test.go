@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"mediahub/internal/download"
 )
 
 func TestWholeShowSelectionAndPriority(t *testing.T) {
@@ -57,5 +59,43 @@ func TestWholeShowChineseSeasonAndLegacySeasonFilter(t *testing.T) {
 	}
 	if len(Select(Draft{Source: "pansou", Season: 1, Rules: Rules{Match: "剧集"}}, items)) != 0 {
 		t.Fatal("legacy single-season subscription accepted another season")
+	}
+}
+
+func TestRefreshCalendarOnlyUpdatesAiringMetadata(t *testing.T) {
+	r := &wholeShowRepo{sub: Subscription{ID: "tmdb-4-s0", Draft: Draft{TMDBID: "4", Title: "剧集"}, RecordedAt: "2026-12-01T00:00:00Z", NextCheckAt: "2026-12-03T00:00:00Z", Resources: []Candidate{{Title: "旧资源"}}}}
+	s := New(r)
+	s.Search = func(context.Context, Draft) ([]Candidate, error) {
+		t.Fatal("calendar triggered a resource search")
+		return nil, nil
+	}
+	s.Metadata = func(_ context.Context, id string, season int) (Metadata, error) {
+		if id != "4" || season != 0 {
+			t.Fatalf("wrong work %s season %d", id, season)
+		}
+		return Metadata{Episodes: []Episode{{Season: 2, Number: 1, AirDate: "2026-12-10"}}}, nil
+	}
+	got, err := s.RefreshCalendar(context.Background(), r.sub.ID)
+	if err != nil || got.NextCheckAt != "" || got.RecordedAt != "2026-12-01T00:00:00Z" || len(got.Resources) != 1 || len(got.Episodes) != 1 || got.Episodes[0].Season != 2 {
+		t.Fatalf("calendar update: %+v, %v", got, err)
+	}
+}
+
+func TestTransferCalendarIdentity(t *testing.T) {
+	m := download.MediaContext{Type: "tv", Title: "剧集", Provider: "tmdb", ProviderID: "12", Season: 1}
+	entry, ok := CalendarEntry(download.Reference{Source: "media_search", Media: m}, "2026-12-10")
+	if !ok || entry.ID != "tmdb-12-s0" || entry.Enabled || entry.Season != 0 || entry.RecordedAt != "2026-12-10" {
+		t.Fatalf("entry %+v", entry)
+	}
+	for _, change := range []func(*download.Reference){
+		func(r *download.Reference) { r.Media.Type = "movie" }, func(r *download.Reference) { r.Media.Type = "anime" },
+		func(r *download.Reference) { r.Media.Provider = "douban" }, func(r *download.Reference) { r.Media.ProviderID = "" },
+		func(r *download.Reference) { r.Source = "anime_subscription" }, func(r *download.Reference) { r.Media.Title = " " },
+	} {
+		ref := download.Reference{Source: "media_search", Media: m}
+		change(&ref)
+		if _, ok := CalendarEntry(ref, "now"); ok {
+			t.Fatalf("accepted %+v", ref)
+		}
 	}
 }

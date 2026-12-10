@@ -123,13 +123,27 @@ func TestManualRefreshWorksWithout115AndRetainsProgressOnFailure(t *testing.T) {
 		t.Fatal("metadata did not respect 12h")
 	}
 }
-func TestCompleteIsSkippedAndMetadataDoesNotOverwriteUserFields(t *testing.T) {
-	r, s, u := fixture(t)
-	v := add(t, r, "1", 2, true)
-	v.KnownEpisodes = []int{1, 2, 3}
-	_, _ = r.SaveAnimeRefresh(v)
-	got, e := u.Refresh(context.Background(), v.ID)
-	if e != nil || !got.Completed || s.previews+s.metadata != 0 {
+
+type completedSubscription struct {
+	Repository
+	sub anime.Subscription
+}
+
+func (r *completedSubscription) GetAnime(string) (anime.Subscription, error) { return r.sub, nil }
+func (r *completedSubscription) SaveAnimeRefresh(sub anime.Subscription) (anime.Subscription, error) {
+	r.sub = sub
+	return sub, nil
+}
+func TestManualRefreshRechecksCompleteSubscription(t *testing.T) {
+	repo := &completedSubscription{sub: anime.Subscription{ID: "finished", Completed: true, KnownEpisodes: []int{1, 2, 3}, Draft: anime.Draft{TotalEpisodes: 3, Enabled: true}}}
+	episode := 2.0
+	src := &source{items: []anime.Entry{{Episode: &episode, Accepted: true, Title: "新版第二集"}}}
+	u := New(repo, src)
+	if _, e := u.refresh(context.Background(), repo.sub.ID, "2026-05-01"); e != nil || src.previews != 0 {
+		t.Fatalf("scheduled refresh on completed subscription: %v", e)
+	}
+	got, e := u.Refresh(context.Background(), repo.sub.ID)
+	if e != nil || !got.Completed || src.previews != 1 || got.LastCheckedAt == "" || len(got.Discovered) != 1 || got.Discovered[0].Title != "新版第二集" {
 		t.Fatalf("%+v %v", got, e)
 	}
 }

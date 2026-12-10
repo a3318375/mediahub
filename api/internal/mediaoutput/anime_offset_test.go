@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,8 +110,9 @@ func TestBleachOffsetFromRSSViaDownloadAndOrganizeToOutput(t *testing.T) {
 }
 
 type offsetOutputStore struct {
-	binding organize.Binding
-	outputs []Output
+	binding                             organize.Binding
+	outputs                             []Output
+	replacedFrom, replacedBy, retiredID string
 }
 
 func (*offsetOutputStore) ReadSecret(string, string) (string, error) {
@@ -120,7 +122,17 @@ func (*offsetOutputStore) OutputJob(string) (Config, Status, error) { return Con
 func (*offsetOutputStore) SaveOutputStatus(string, Status) error    { return nil }
 func (s *offsetOutputStore) Outputs(string) ([]Output, error)       { return s.outputs, nil }
 func (s *offsetOutputStore) SaveOutput(o Output) error              { s.outputs = []Output{o}; return nil }
-func (*offsetOutputStore) OutputToken(Output) string                { return "fixture" }
+func (s *offsetOutputStore) OrganizedReplacement(_, _, oldID, newID string) (bool, error) {
+	return oldID == s.replacedFrom && newID == s.replacedBy, nil
+}
+func (s *offsetOutputStore) SaveGeneratedOutput(o Output, retiredID string) error {
+	s.retiredID = retiredID
+	return s.SaveOutput(o)
+}
+func (*offsetOutputStore) OutputToken(Output) string { return "fixture" }
+func (*offsetOutputStore) QuarkSavedItems(string, string) ([]organize.TransferReceipt, error) {
+	return nil, nil
+}
 func (s *offsetOutputStore) OrganizeLookup(string) organize.Lookup {
 	return func(context.Context, pan115.File) (organize.Binding, error) { return s.binding, nil }
 }
@@ -141,24 +153,33 @@ func (g offsetFiles) ListFiles(id string) ([]pan115.File, error) {
 	return nil, nil
 }
 
-func TestSTRMUpdatesOnReplacementWithoutEpisodeMetadata(t *testing.T) {
+func TestGenerationStopsOnDifferentFileAtSamePath(t *testing.T) {
 	repo := &offsetOutputStore{}
 	file := pan115.File{ID: "81", ParentID: "10", Name: "Show.S01E01E02.mkv", Size: 100}
 	svc := New(repo, func(context.Context, string) (pan115.Gateway, error) { return offsetFiles{file: file}, nil })
 	c := Config{SourceID: "10", OutputDir: t.TempDir(), BaseURL: "http://example.org"}
-	for _, id := range []string{"81", "82"} {
-		file.ID = id
-		status := Status{}
-		if err := svc.generate(context.Background(), c, &status); err != nil || status.Completed != 1 || status.Failed != 0 {
-			t.Fatal(status, err)
-		}
-		b, err := os.ReadFile(filepath.Join(c.OutputDir, "Show.S01E01E02.strm"))
-		if err != nil || !strings.Contains(string(b), "/"+id+"?token=") {
-			t.Fatal(string(b), err)
-		}
+	if err := svc.generate(context.Background(), c, &Status{}); err != nil {
+		t.Fatal(err)
+	}
+	file.ID = "82"
+	status := Status{}
+	err := svc.generate(context.Background(), c, &status)
+	if !errors.Is(err, errSTRMConflict) || status.Failed != 1 || status.Completed != 0 {
+		t.Fatal(status, err)
+	}
+	b, err := os.ReadFile(filepath.Join(c.OutputDir, "Show.S01E01E02.strm"))
+	if err != nil || !strings.Contains(string(b), "/115/81?") || repo.outputs[0].File.ID != "81" {
+		t.Fatal(string(b), repo.outputs, err)
+	}
+	repo.replacedFrom, repo.replacedBy = "81", "82"
+	if err := svc.generate(context.Background(), c, &Status{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(filepath.Join(c.OutputDir, "Show.S01E01E02.strm"))
+	if err != nil || !strings.Contains(string(b), "/115/82?") || repo.retiredID != "81" {
+		t.Fatal(string(b), repo.retiredID, err)
 	}
 }
-
 func TestSTRMNamesPreserveBothContainersAndExistingOwner(t *testing.T) {
 	dir := t.TempDir()
 	mp4 := pan115.File{ID: "9", Name: "Show.mp4"}

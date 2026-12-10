@@ -44,7 +44,7 @@ func (s *Store) OrganizeOverview(account string) ([]organize.MediaItem, error) {
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return err
 		}
-		seeds = append(seeds, organize.MediaItem{Media: download.MediaContext{Type: "tv", Title: v.Title, Provider: "tmdb", ProviderID: v.TMDBID, Season: v.Season}, Poster: v.Poster, CreatedAt: v.CreatedAt, Subscribed: true})
+		seeds = append(seeds, organize.MediaItem{Media: download.MediaContext{Type: "tv", Title: v.Title, Provider: "tmdb", ProviderID: v.TMDBID, Season: v.Season}, Poster: v.Poster, CreatedAt: v.CreatedAt})
 		return nil
 	})
 	if err != nil {

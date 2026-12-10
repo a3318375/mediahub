@@ -11,7 +11,7 @@ import (
 	"mediahub/internal/tv"
 )
 
-func TestTVRoutesAuthRulesAndLifecycle(t *testing.T) {
+func TestTVCalendarRoutesAndLegacyEntries(t *testing.T) {
 	db, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -39,31 +39,17 @@ func TestTVRoutesAuthRulesAndLifecycle(t *testing.T) {
 	}
 	base := "/api/v1/subscriptions/tv"
 	draft := tv.Draft{TMDBID: "123", Title: "测试", Season: 1, Enabled: true, Rules: tv.Rules{Match: "测试"}}
-	if w := request("POST", base, draft, false); w.Code != 401 {
-		t.Fatalf("unprotected create: %d", w.Code)
-	}
 	if w := request("GET", base, nil, false); w.Code != 401 {
-		t.Fatalf("unprotected list: %d", w.Code)
+		t.Fatalf("unprotected calendar: %d", w.Code)
 	}
-	if w := request("POST", base, draft, true); w.Code != 201 {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
+	if w := request("POST", base, draft, true); w.Code == 201 || w.Code == 200 {
+		t.Fatal("created a scheduled TV subscription")
 	}
-	if w := request("POST", base, draft, true); w.Code != 409 {
-		t.Fatalf("duplicate: %d", w.Code)
+	if _, err := db.CreateTV(draft); err != nil {
+		t.Fatal(err)
 	}
-	draft.Match = "["
-	if w := request("PUT", base+"/tmdb-123-s1", draft, true); w.Code != 400 {
-		t.Fatalf("bad regex: %d", w.Code)
-	}
-	draft.Match = "4K"
-	draft.Season = 2
-	if w := request("PUT", base+"/tmdb-123-s1", draft, true); w.Code != 400 {
-		t.Fatalf("immutable season should be a client error: %d %s", w.Code, w.Body)
-	}
-	draft.Season = 1
-	draft.Enabled = false
-	if w := request("PUT", base+"/tmdb-123-s1", draft, true); w.Code != 200 {
-		t.Fatalf("pause: %d %s", w.Code, w.Body)
+	if w := request("GET", base, nil, true); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("tmdb-123-s1")) {
+		t.Fatalf("legacy calendar entry: %d %s", w.Code, w.Body)
 	}
 	if w := request("DELETE", base+"/tmdb-123-s1", nil, true); w.Code != 204 {
 		t.Fatalf("delete: %d", w.Code)

@@ -25,22 +25,16 @@
 可选 `plugins:["xiaokupan"]`、`channels:["channel_name"]`。省略沿用系统选择，显式空数组会关闭该类来源。不要把 `plugin:`、`tg:` 前缀放进这些搜索选择器。
 异步来源未完成时可隔 1–3 秒重复相同搜索，保持 refresh=false，最多三次，按链接和来源去重。不要每次强制刷新。
 
-搜索不等于订阅或下载。订阅请求走订阅接口；明确下载请求走下载接口。浏览器入口 `/#/search`。
-
-## 全剧订阅
-
-`GET /api/v1/subscriptions/tv` 返回数组，先检查相同 tmdbId 的现有记录。新剧默认订阅所有季：
+用户要求手动更新电视剧时，从电影和电视剧两个 TMDB 搜索结果核对片名、原名和年份。如有多个同名作品，请用户选择。确认资源后使用普通转存流程，传递作品身份。两种网盘共用如下 reference 结构。
 
 ```json
-{"tmdbId":"从详情读取","title":"作品名","season":0,"source":"pansou","channels":[],"sources":["plugin:xiaokupan","tg:channel_name"],"match":"","exclude":"","enabled":true}
+{"source":"media_search","sourceId":"tmdb:tv:123","media":{"type":"tv","provider":"tmdb","providerId":"123","title":"作品名"}}
 ```
 
-`POST /api/v1/subscriptions/tv` 保存。sources 是用户指定的优先顺序，多个资源按来源顺序择取；未指定则省略。`source:"tg"` 时 channels 填公开频道名称，移除 https://t.me/ 和 @，保留用户顺序。不额外调用 PanSou 验证用户手填来源。
+115 转存和磁力下载用 `POST /api/v1/downloads`。夸克分享用 `POST /api/v1/quark/transfers`，请求包含 `url`、`password` 和 `reference`。成功后同一 TMDB 剧集在追剧日历中登记一次。再次明确转存同一夸克分享时传 `repeat: true`。整理阶段会补入缺集，同一季集的新版本就位后再淘汰旧版。
 
-匹配规则按用户意图生成并转义作品名，例如标题与清晰度分别使用正向条件；不要照搬其他作品规则，不要默认锁定首播年份而漏掉后续季度。质量未要求时不擅自限定 4K。match、exclude 是字符串，和动漫数组规则不同。
+## 追剧日历
 
-- `PUT /api/v1/subscriptions/tv/{id}`：完整订阅字段更新，先读取并保留未修改字段。不要擅自把旧的单季记录转换为全剧。
-- `POST /api/v1/subscriptions/tv/{id}/refresh`：刷新后回读列表。409 可能是任务运行中或记录冲突，检查后处理。
-- 下载资源的季和集必须取实际匹配结果；全剧 season=0 不能作为文件实际季度。
-
-回读数组确认保存与刷新状态，浏览器 `/#/calendar` 查看剧集订阅。
+- `GET /api/v1/subscriptions/tv` 读取日历记录。按 `tmdbId` 确认作品，新记录的 `recordedAt` 是首次成功转存的时间。旧版记录也可在这里找到。
+- `POST /api/v1/subscriptions/tv/{id}/refresh` 手动读取 TMDB 播出日期。用户要找新集时，按上面的盘搜和转存流程处理。
+- 浏览器入口为 `/discover/calendar`。

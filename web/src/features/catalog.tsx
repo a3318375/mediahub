@@ -1,6 +1,6 @@
 import {scheduleRequest} from './schedule-request';
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react'
-import {ArrowLeft,Film,Heart,Plus,Popcorn,Search,SlidersHorizontal,Star,UserRound} from 'lucide-react'
+import {ArrowLeft,Film,Heart,Popcorn,Search,SlidersHorizontal,Star,UserRound} from 'lucide-react'
 import {rankingDescriptions,sourceLinks} from './lib/catalog-options'
 import {optionLabel} from './lib/discovery-labels'
 import {saveMediaSearchHistory} from '@/lib/resource-search'
@@ -415,11 +415,10 @@ export function Rankings({ api, ...actions }: CatalogActions & { api: LiveApi })
   </section>;
 }
 
-export function MediaDetail({ item, api, favorite, detailError, onRetry, onClose, onFavorite, onSubscribe, onSearch, children, hideSubscribe }: {
-	children?: ReactNode; hideSubscribe?: boolean;
+export function MediaDetail({ item, api, favorite, detailError, onRetry, onClose, onFavorite, onSearch }: {
   item: Media; favorite: boolean; onClose: () => void; onFavorite: Open;
   api: LiveApi; detailError?: string; onRetry: () => void;
-  onSubscribe: (item: Media, season: string) => void; onSearch: Open; 
+  onSearch: Open;
 }) {
   const backdrop = item.backdrop;
   const identity = liveIdentity(item.id);
@@ -427,7 +426,6 @@ export function MediaDetail({ item, api, favorite, detailError, onRetry, onClose
   const imdb = detail?.imdb;
   const credits = detail?.credits ?? item.cast.map(name => ({ name, role: '', photo: '', personId: undefined }));
   const ratings = detail?.ratings?.filter(rating => Number.isFinite(rating.value)) ?? [];
-  const canSubscribe = identity?.mediaType === 'tv' && Boolean(detail?.tmdbId || identity.source === 'tmdb');
   const facts = [
     ['类型', item.kind], ['原名', item.original], ['发布日期', detail?.releaseDate], ['年份', item.year || ''],
     ['地区', item.region], ['题材', item.genre], ['片长', item.duration], ['来源', identity?.source.toUpperCase()], ['状态', detail?.status],
@@ -466,7 +464,6 @@ export function MediaDetail({ item, api, favorite, detailError, onRetry, onClose
               <Button variant="secondary" onClick={() => onFavorite(item)} aria-pressed={favorite}>
                 <Heart size={17} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" />{favorite ? '已收藏' : '收藏'}
               </Button>
-              {canSubscribe && !hideSubscribe && <Button onClick={() => onSubscribe(item, '')}><Plus size={16} aria-hidden="true" />订阅此剧</Button>}
             </div>
 
           </div>
@@ -494,6 +491,5 @@ export function MediaDetail({ item, api, favorite, detailError, onRetry, onClose
         </li>)}</ul> : <p className="muted">暂无演职员资料</p>}
       </section>
     </div>
-    {children}
   </article>;
 }

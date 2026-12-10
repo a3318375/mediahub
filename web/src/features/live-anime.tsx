@@ -368,6 +368,8 @@ export function LiveAnime({ api }: { api: LiveApi }) {
   const [detail, setDetail] = useState('');
   const [downloads, setDownloads] = useState(false);
   const [updating, setUpdating] = useState('');
+  const [refreshing, setRefreshing] = useState('');
+  const [notice, setNotice] = useState('');
   const [removing, setRemoving] = useState<SavedAnimeSubscription>();
   const [removeError, setRemoveError] = useState('');
   useEffect(() => scheduleRequest(() => {
@@ -388,16 +390,28 @@ export function LiveAnime({ api }: { api: LiveApi }) {
     (weekday === 'all' || String(item.week) === weekday) && (filter === '全部' || status(item) === filter));
 
   function save(item: SavedAnimeSubscription) {
-    setItems(current => [item, ...current.filter(previous => previous.id !== item.id)]);
+    setItems(previous => previous.some(entry => entry.id === item.id)
+      ? previous.map(entry => entry.id === item.id ? item : entry)
+      : [item, ...previous]);
   }
   async function change(item: SavedAnimeSubscription, refresh: boolean) {
     if (updating) return;
     const signal = new AbortController().signal;
     setUpdating(item.id);
     setError('');
-    try { save(refresh ? await api.animeRefresh(item.id, signal) : await api.animeEnable(item.id, !item.enabled, signal)); }
-    catch (reason) { setError(requestError(reason)); }
-    finally { setUpdating(''); }
+    setRefreshing(refresh ? item.id : '');
+    setNotice(refresh ? '正在检查《' + item.title + '》的 RSS…' : '');
+    try {
+      const updated = refresh ? await api.animeRefresh(item.id, signal) : await api.animeEnable(item.id, !item.enabled, signal);
+      save(updated);
+      if (refresh && updated.lastError) { setNotice(''); setError(updated.lastError); }
+      else if (refresh) setNotice('已重新检查《' + updated.title + '》，共发现 ' + (updated.knownEpisodes?.length ?? 0) + ' 集。');
+    }
+    catch (reason) { setNotice(''); setError(requestError(reason)); }
+    finally { setUpdating(''); setRefreshing(''); }
+  }
+  function showDetail(id: string) {
+    setError(''); setNotice(''); setDetail(id);
   }
   async function remove() {
     if (!removing || updating) return;
@@ -422,24 +436,25 @@ export function LiveAnime({ api }: { api: LiveApi }) {
       { value: 'all', label: '全部' }, ...weekdays.map((day, index) => ({ value: String(index + 1), label: day + ' · ' + items.filter(item => item.week === index + 1).length })),
     ]} value={weekday} onValueChange={setWeekday} /></div>
     <div className="anime-filter"><span>状态</span><SegmentedControl label="订阅状态" options={options(['全部', '更新中', '已暂停', '已完结'])} value={filter} onValueChange={setFilter} /></div>
-    {error && <p className="anime-error" role="alert">{error}</p>}
+    {!current && error && <p className="anime-error" role="alert">{error}</p>}
+    {!current && notice && <p role="status">{notice}</p>}
     {loading ? <p className="muted" role="status">正在读取动漫订阅…</p>
       : visible.length ? <div className="anime-grid">{visible.map(item => <article className="panel anime-card" key={item.id}>
-        <button className="anime-cover" type="button" aria-label={'查看《' + item.title + '》订阅详情'} onClick={() => setDetail(item.id)}>
+        <button className="anime-cover" type="button" aria-label={'查看《' + item.title + '》订阅详情'} onClick={() => showDetail(item.id)}>
           {item.poster ? <img src={item.poster} alt="" loading="lazy" /> : <Clapperboard size={36} aria-hidden="true" />}
         </button>
         <div className="anime-card-body">
           <div className="row"><Status tone={status(item) === '更新中' ? 'success' : 'neutral'}>{status(item)}</Status>{item.rating && <small>{item.rating}</small>}</div>
-          <h3><button type="button" className="anime-card-title" onClick={() => setDetail(item.id)}>{item.title}</button></h3>
-          <p className="muted">已发现 {item.knownEpisodes?.length ?? 0}{item.totalEpisodes ? ' / ' + item.totalEpisodes : ''} 集</p>
+          <h3><button type="button" className="anime-card-title" title={item.title} onClick={() => showDetail(item.id)}>{item.title}</button></h3>
+          {item.lastError && <p className="anime-error">{item.lastError}</p>}
+          <p className="muted anime-card-progress">已发现 {item.knownEpisodes?.length ?? 0}{item.totalEpisodes ? ' / ' + item.totalEpisodes : ''} 集</p>
           <div className="row anime-card-footer">
             <span className="muted"><CalendarDays size={14} aria-hidden="true" />{weekLabel(item.week)}</span>
-            <Button variant="ghost" className="icon-button" disabled={Boolean(updating) || item.completed} aria-label={'刷新《' + item.title + '》订阅'}
-              onClick={() => void change(item, true)}><RefreshCw size={15} aria-hidden="true" /></Button>
+            <Button variant="ghost" className="icon-button" loading={refreshing === item.id} disabled={Boolean(updating)} aria-label={'刷新《' + item.title + '》订阅'}
+              onClick={() => void change(item, true)}><RefreshCw className={refreshing === item.id ? 'motion-safe:animate-spin' : undefined} size={15} aria-hidden="true" /></Button>
             <Button variant="ghost" size="sm" disabled={loading || Boolean(updating)} aria-label={'删除《' + item.title + '》订阅'}
               onClick={() => { setRemoveError(''); setRemoving(item); }}>删除</Button>
           </div>
-          {item.lastError && <p className="anime-error">{item.lastError}</p>}
         </div>
       </article>)}</div> : !error && <NoResults title="没有符合条件的动漫订阅" description="试试其他关键词、更新日或状态。"
         reset={() => { setQuery(''); setFilter('全部'); setWeekday('all'); }} />}
@@ -447,7 +462,7 @@ export function LiveAnime({ api }: { api: LiveApi }) {
     {removing && <Dialog open onOpenChange={open => { if (!open && !updating) setRemoving(undefined); }}>
       <DialogContent title="删除动漫订阅" description={removing.title}>
         <div className="stack">
-          <p>退订后停止追更，保留下载历史和 115 网盘文件。</p>
+          <p>退订后停止追更，保留下载历史和网盘文件。</p>
           {removeError && <p className="anime-error" role="alert">{removeError}</p>}
           <div className="row form-actions">
             <Button variant="ghost" disabled={Boolean(updating)} onClick={() => setRemoving(undefined)}>取消</Button>

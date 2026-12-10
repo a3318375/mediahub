@@ -275,5 +275,20 @@ func (s *Store) SaveDownload(t download.Task) error {
 			return err
 		}
 	}
+	if t.State == "completed" && state != t.State {
+		var raw string
+		if err = tx.QueryRow(`SELECT json_group_array(json(data)) FROM download_references WHERE task_id=? AND json_extract(data,'$.source') IN ('media_search','search')`, t.ID).Scan(&raw); err != nil {
+			return err
+		}
+		var refs []download.Reference
+		if err = json.Unmarshal([]byte(raw), &refs); err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if err = recordTransferredTV(tx, ref, t.UpdatedAt); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }

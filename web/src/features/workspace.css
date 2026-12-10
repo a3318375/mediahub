@@ -571,8 +571,9 @@ html:has(.comic-reader) { scrollbar-gutter: stable; }
 }
 .anime-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .anime-cover:focus-visible { --focus-outline-offset: -4px; }
-.anime-card-body { display: grid; align-content: start; flex: 1; gap: 0.5rem; padding: 0.75rem 0.5rem 0.25rem; min-width: 0; }
-.anime-card-title { padding: 0; border: 0; background: transparent; color: inherit; text-align: start; font-weight: 600; overflow-wrap: anywhere; }
+.anime-card-body { display: flex; flex-direction: column; flex: 1; gap: 0.5rem; padding: 0.75rem 0.5rem 0.25rem; min-width: 0; }
+.anime-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; font-weight: 600; overflow-wrap: anywhere; }
+.anime-card-progress { margin-block-start: auto; }
 .anime-card-title:hover { text-decoration: underline; text-underline-offset: .2em; }
 .anime-rating { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--muted-foreground); font-size: var(--text-xs); }
 .anime-rating svg { color: var(--primary); }

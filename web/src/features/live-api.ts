@@ -6,17 +6,14 @@ import type { AnimeDraft, AnimePreview, MikanGroup, MikanItem, SavedAnimeSubscri
 import type { SettingsResponse, SettingsSection, SettingValue } from '@/lib/settings-api';
 import type { AnimeDownloadCandidate, AnimeDownloadRule, DownloadFile, DownloadRequest, DownloadTask } from '@/lib/download-api';
 import type { APIKeyInfo } from '@/lib/api-keys-api';
-import type { OutputConfig, OutputJob, OutputKind } from './lib/media-output-api';
+import type { OutputConfig, OutputConfigKind, OutputJob, OutputKind } from './lib/media-output-api';
 import type { ResourceSearchMeta } from '@/lib/resource-search';
-import type { Resource, Resources, TV, TVDraft } from './lib/media-service';
+import type { Resource, Resources, TV } from './lib/media-service';
 import type { OrganizeMediaItem } from '@/lib/organize-api';
 import type { Media } from './model';
 
 export type LiveUser = { account: string; name: string };
 export type ResourceHealth = { url: string; disk_type?: string; state: string; summary?: string; expires_at?: number };
-export type TVEpisodeFile = { file: DownloadFile; season: number; episode: number; organized: boolean };
-export type TVReplacement = { id: string; season: number; episode: number; taskId: string; state: string; error?: string; organized: boolean; resource: TV['resources'][number] };
-export type TVFiles = { files: TVEpisodeFile[]; replacements: TVReplacement[] | null };
 export type LiveSession = { accessToken: string; user: LiveUser };
 export type Platform = { id: number; name: string; logo?: string };
 export type ServerLog = { id: number; time: string; source: string; level: string; message: string };
@@ -150,38 +147,38 @@ export function createLiveApi(token: string, onExpired: () => void) {
   const get = <T>(path: string, signal: AbortSignal) => call<T>(path, { signal });
   const discover = (query: Record<string, string>, signal: AbortSignal) =>
     get<MediaPage<MediaSummary>>('/api/media/discover?' + new URLSearchParams(query), signal);
+  async function resolveSearchReference(reference: DownloadRequest['reference'], signal?: AbortSignal) {
+    const { source, media } = reference;
+    if (source !== 'media_search' || !media.title || media.type === 'anime' || (media.provider === 'tmdb' && media.providerId && media.type)) return reference;
+    const lookupTimeout = AbortSignal.timeout(16_000);
+    try {
+      const result = await lookupResourceMedia({ discover }, media.year ? `${media.title} (${media.year})` : media.title,
+        signal ? AbortSignal.any([signal, lookupTimeout]) : lookupTimeout);
+      if (result.complete && result.items.length === 1) {
+        const match = result.items[0];
+        return { source, sourceId: match.mediaId, media: mediaContextFromRecord(match) };
+      }
+    } catch (error) {
+      if (signal?.aborted || (error instanceof ApiError && error.status === 401)) throw error;
+    }
+    return reference;
+  }
   return {
     image: (path: string, signal: AbortSignal) => call<Blob>(path, { signal, image: true }),
     embyDashboard: (signal: AbortSignal) => call<EmbyDashboardData>('/api/emby/dashboard', { signal, timeoutMs: 105_000 }),
     tvSubscriptions: (signal: AbortSignal) => get<TV[]>('/api/v1/subscriptions/tv', signal),
-    searchReplacementResources: (query: string, signal: AbortSignal) => call<{ data: Resources; warning: string; complete: boolean }>('/api/v1/resources/search-complete', { method: 'POST', body: { query }, signal, timeoutMs: 90_000 }),
-    tvFiles: (id: string, signal: AbortSignal) => get<TVFiles>('/api/v1/subscriptions/tv/' + encodeURIComponent(id) + '/files', signal),
-    replaceTV: (id: string, body: { season: number; episode: number; resource: { title: string; url: string; password?: string }; download: DownloadRequest }) =>
-      call<TVReplacement>('/api/v1/subscriptions/tv/' + encodeURIComponent(id) + '/replacements', { method: 'POST', body, timeoutMs: 95_000 }),
-    retryTVReplacement: (id: string, job: string) => call<void>('/api/v1/subscriptions/tv/' + encodeURIComponent(id) + '/replacements/' + encodeURIComponent(job) + '/retry', { method: 'POST' }),
-    saveTV: (body: TVDraft, id?: string) => call<TV>('/api/v1/subscriptions/tv' + (id ? '/' + encodeURIComponent(id) : ''),
-      { method: id ? 'PUT' : 'POST', body }),
     refreshTV: (id: string) => call<TV>('/api/v1/subscriptions/tv/' + encodeURIComponent(id) + '/refresh', { method: 'POST', timeoutMs: 95_000 }),
     removeTV: (id: string) => call<void>('/api/v1/subscriptions/tv/' + encodeURIComponent(id), { method: 'DELETE' }),
     quarkDirectories: (parentId: string, signal: AbortSignal) =>
       get<{ items: Pick<DownloadFile, 'id' | 'name' | 'directory'>[] }>('/api/v1/quark/directories?' + new URLSearchParams({ parentId }), signal),
-    quarkTransfer: (url: string, password: string, checkOnly: boolean, signal: AbortSignal, retryUnknown = false, repeat = false) =>
-      call<{ state: 'submitting' | 'running' | 'completed' | 'unknown' | 'failed' | 'paused'; destination?: string }>('/api/v1/quark/transfers',
-        { method: 'POST', body: { url, password, checkOnly, retryUnknown, repeat }, signal, timeoutMs: 45_000 }),
+    quarkTransfer: async (url: string, password: string, checkOnly: boolean, signal: AbortSignal, retryUnknown = false, repeat = false, reference?: DownloadRequest['reference']) => {
+      const resolved = !checkOnly && reference ? await resolveSearchReference(reference, signal) : undefined;
+      return call<{ state: 'submitting' | 'running' | 'completed' | 'unknown' | 'failed' | 'paused'; destination?: string }>('/api/v1/quark/transfers',
+        { method: 'POST', body: { url, password, checkOnly, retryUnknown, repeat, reference: resolved }, signal, timeoutMs: 45_000 });
+    },
     createDownload: async (body: DownloadRequest) => {
-      const { media, source } = body.reference;
-      if (!body.directoryId && source === 'media_search' && media.title && !(media.provider && media.providerId && media.type)) {
-        let match: MediaSummary | undefined;
-        try {
-          const result = await lookupResourceMedia({ discover }, media.title, AbortSignal.timeout(16_000));
-          if (result.complete && result.items.length === 1) match = result.items[0];
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 401) throw error;
-          // Without a confirmed identity the library routes the task to 待识别.
-        }
-        body = { ...body, reference: { source, sourceId: match?.mediaId, media: match ? mediaContextFromRecord(match) : { title: media.title } } };
-      }
-      return call<{ task: DownloadTask; created: boolean }>('/api/v1/downloads', { method: 'POST', body });
+      const reference = await resolveSearchReference(body.reference);
+      return call<{ task: DownloadTask; created: boolean }>('/api/v1/downloads', { method: 'POST', body: { ...body, reference } });
     },
     changeDownload: (id: string, action: 'cancel' | 'retry' | 'resume') =>
       call<{ message?: string }>('/api/v1/downloads/' + encodeURIComponent(id) + '/' + action, { method: 'POST' }),
@@ -193,7 +190,7 @@ export function createLiveApi(token: string, onExpired: () => void) {
     downloadTasks: (signal: AbortSignal) => get<{ items: DownloadTask[] }>('/api/v1/downloads', signal),
     processingItems: (signal: AbortSignal) => get<{ items: OrganizeMediaItem[] }>('/api/v1/organize/items', signal),
     runProcessing: (mode: 'downloads' | 'organize' | OutputKind) => {
-      const path = mode === 'downloads' || mode === 'organize' ? mode : 'processing/' + mode;
+      const path = mode === 'downloads' ? mode : 'processing/' + (mode === 'organize' || mode === 'strm' ? mode + '-shared' : mode);
       // The STRM job uses the playback address saved in its configuration.
       return call<{ message: string }>('/api/v1/' + path + '/run', { method: 'POST' });
     },
@@ -265,14 +262,14 @@ export function createLiveApi(token: string, onExpired: () => void) {
       call<{ data: Resources }>('/api/v1/resources/search',
         { method: 'POST', body: { ...selection, query, source, mode: 'merge', refresh: false }, signal }),
     quarkOrganizeConfig: (signal: AbortSignal) => get<OrganizeConfig>('/api/v1/quark/organize/config', signal),
-    saveQuarkOrganize: (body: Pick<OrganizeConfig,'sourceId'|'targetId'|'cron'>) => call<OrganizeConfig>('/api/v1/quark/organize/config', {method:'PUT', body}),
+    saveQuarkOrganize: (body: Pick<OrganizeConfig,'sourceId'|'targetId'> & Partial<Pick<OrganizeConfig,'cron'>>) => call<OrganizeConfig>('/api/v1/quark/organize/config', {method:'PUT', body}),
     quarkOrganizeStatus: (signal: AbortSignal) => get<{configured:boolean; state:string; scanned?:number; completed?:number; error?:string; issues?:string[]}>('/api/v1/quark/organize/status',signal),
     runQuarkOrganize: () => call<{message:string}>('/api/v1/quark/organize/run',{method:'POST'}),
     organizeConfig: (signal: AbortSignal) => get<OrganizeConfig>('/api/v1/organize/config', signal),
-    saveOrganizeConfig: (body: Pick<OrganizeConfig, 'sourceId' | 'targetId' | 'cron'>) =>
+    saveOrganizeConfig: (body: Pick<OrganizeConfig,'sourceId'|'targetId'> & Partial<Pick<OrganizeConfig,'cron'>>) =>
       call<OrganizeConfig>('/api/v1/organize/config', { method: 'PUT', body }),
-    outputConfig: (kind: OutputKind, signal: AbortSignal) => get<OutputJob>('/api/v1/processing/' + kind + '/config', signal),
-    saveOutputConfig: (kind: OutputKind, body: OutputConfig) =>
+    outputConfig: (kind: OutputConfigKind, signal: AbortSignal) => get<OutputJob>('/api/v1/processing/' + kind + '/config', signal),
+    saveOutputConfig: (kind: OutputConfigKind, body: Partial<OutputConfig>) =>
       call<{ config: OutputConfig }>('/api/v1/processing/' + kind + '/config', { method: 'PUT', body }),
     // A rejected current password also returns 401 and leaves the session valid.
     updateAccount: (account: string, currentPassword: string) =>

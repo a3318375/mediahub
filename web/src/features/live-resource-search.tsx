@@ -21,7 +21,7 @@ import { NoResults, SectionHeading } from './ui';
 const healthLabels: Record<string, string> = { ok: '有效', bad: '失效', locked: '需要提取码', unsupported: '暂不支持', uncertain: '待确认' };
 type SavedSearch = { query: string; result: Resources; cloud: string; media?: DownloadMediaContext };
 
-function QuarkShareButton({ api, link }: { api: LiveApi; link: Resource }) {
+function QuarkShareButton({ api, link, reference }: { api: LiveApi; link: Resource; reference: DownloadReference }) {
   const [state, setState] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,7 @@ function QuarkShareButton({ api, link }: { api: LiveApi; link: Resource }) {
     setMessage('');
     try {
       const checkOnly = ['submitting', 'running', 'paused'].includes(state);
-      let task = await api.quarkTransfer(link.url, link.password ?? '', checkOnly, controller.signal, state === 'unknown', state === 'completed');
+      let task = await api.quarkTransfer(link.url, link.password ?? '', checkOnly, controller.signal, state === 'unknown', state === 'completed', reference);
       for (let i = 0; i < 10 && ['submitting', 'running'].includes(task.state); i++) {
         setMessage('夸克正在转存…');
         await new Promise(resolve => setTimeout(resolve, 1500));
@@ -242,7 +242,7 @@ export function LiveResourceSearch({ api, account, active, initialQuery, media, 
                   <div className="row resource-result-actions">
                     <Button size="sm" variant="ghost" disabled={Boolean(checking)} onClick={() => void check(link)}>{checking === link.url ? '检测中…' : '检测链接'}</Button>
                     <Button size="sm" variant="secondary" onClick={() => void copy(link.url + (link.password ? ' 提取码：' + link.password : ''), '链接')}><Copy size={14} aria-hidden="true" />复制链接</Button>
-                    {isQuarkShareURL(link.url) && <QuarkShareButton api={api} link={link} />}
+                    {isQuarkShareURL(link.url) && <QuarkShareButton api={api} link={link} reference={referenceFor()} />}
                     {(magnet || is115ShareURL(link.url)) && <Button size="sm" loading={transferringUrl === link.url}
                       disabled={!magnet && Boolean(transferringUrl) && transferringUrl !== link.url}
                       onClick={() => magnet ? setOfflineResource(link) : void transferShare(link)}>

@@ -1,36 +1,12 @@
-export type TVDraft = {
-  sources?: string[];
-  source: "tg" | "pansou";
+export type TV = {
+  id: string;
   tmdbId: string;
   title: string;
   season: number;
-  enabled: boolean;
-  channels: string[];
-  match: string;
-  exclude: string;
-};
-
-export type TV = TVDraft & {
-	  rating?: number;
-  id: string;
   poster: string;
+  rating?: number;
+  recordedAt?: string;
   episodes: { season?: number; number: number; name: string; airDate: string }[];
-  resources: {
-    season?: number;
-    source?: string;
-    title: string;
-    url: string;
-    cloud: string;
-    channel: string;
-    episode: number;
-    password?: string;
-    size?: number;
-    collectionEnd?: number;
-  }[];
-  lastCheckedAt: string;
-  nextCheckAt: string;
-  lastError: string;
-  metadataError: string;
 };
 
 export type Resource = {

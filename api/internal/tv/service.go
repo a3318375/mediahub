@@ -30,21 +30,32 @@ type Service struct {
 	Now      func() time.Time
 	mu       sync.Mutex
 	active   map[string]bool
-	wake     chan struct{}
 }
 
 func New(repo Repository) *Service {
-	return &Service{Store: repo, Now: time.Now, active: map[string]bool{}, wake: make(chan struct{}, 1)}
-}
-
-func (s *Service) Wake() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	return &Service{Store: repo, Now: time.Now, active: map[string]bool{}}
 }
 
 var Location = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+// RefreshCalendar updates airing information only when explicitly requested.
+func (s *Service) RefreshCalendar(ctx context.Context, id string) (Subscription, error) {
+	sub, err := s.Store.GetTV(id)
+	if err != nil {
+		return sub, err
+	}
+	if s.Metadata == nil {
+		return sub, errors.New("TMDB 服务未连接")
+	}
+	data, err := s.Metadata(ctx, sub.TMDBID, sub.Season)
+	if err != nil {
+		return sub, fmt.Errorf("读取 TMDB 播出日期失败: %w", err)
+	}
+	sub.Poster, sub.Rating, sub.Episodes = data.Poster, data.Rating, data.Episodes
+	sub.MetadataCheckedAt = s.Now().UTC().Format(time.RFC3339)
+	sub.MetadataError, sub.NextCheckAt = "", ""
+	return s.Store.SaveTVRefresh(sub)
+}
 
 // Refresh serializes work per subscription; persistence rejects results whose
 // revision changed while metadata or search requests were in flight.
@@ -200,61 +211,4 @@ func schedule(sub Subscription, now time.Time) (bool, time.Time) {
 		}
 	}
 	return due, next
-}
-
-func needsRefresh(sub Subscription, now time.Time) bool {
-	if sub.LastCheckedAt == "" {
-		return true
-	}
-	next, e := time.Parse(time.RFC3339, sub.NextCheckAt)
-	if e == nil && !now.Before(next) {
-		return true
-	}
-	// Recheck changing TMDB schedules without querying either resource source.
-	metadata, e := time.Parse(time.RFC3339, sub.MetadataCheckedAt)
-	return e != nil || !now.Before(metadata.Add(24*time.Hour))
-}
-
-// Run checks persisted deadlines, so restarts do not reset the daily schedule.
-func (s *Service) Run(ctx context.Context, log func(string)) {
-	if log == nil {
-		log = func(string) {}
-	}
-	timer := time.NewTicker(time.Minute)
-	defer timer.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		items, err := s.Store.ListTV()
-		if err != nil {
-			log("读取追剧订阅失败")
-		} else {
-			for _, v := range items {
-				if ctx.Err() != nil {
-					return
-				}
-				if !v.Enabled {
-					continue
-				}
-				if !needsRefresh(v, s.Now()) {
-					continue
-				}
-				run, cancel := context.WithTimeout(ctx, 90*time.Second)
-				out, e := s.Refresh(run, v.ID)
-				cancel()
-				if e != nil {
-					log(fmt.Sprintf("追剧刷新失败：%v", e))
-				} else if out.LastError != "" || out.MetadataError != "" {
-					log("追剧《" + v.Title + "》：" + out.MetadataError + " " + out.LastError)
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		case <-s.wake:
-		}
-	}
 }

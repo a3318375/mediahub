@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"time"
 )
+
+var errOutputSymlink = errors.New("输出路径包含符号链接，请选择真实目录")
 
 // Output paths must stay inside the configured root, including existing parents.
 func SafePath(root string, parts ...string) (string, error) {
@@ -40,7 +43,7 @@ func SafePath(root string, parts ...string) (string, error) {
 	for p := target; ; p = filepath.Dir(p) {
 		info, e := os.Lstat(p)
 		if e == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("输出路径包含符号链接，请选择真实目录")
+			return "", fmt.Errorf("%s：%w", p, errOutputSymlink)
 		}
 		if e != nil && !os.IsNotExist(e) {
 			return "", e
@@ -89,14 +92,40 @@ func WriteNew(path string, body []byte) (bool, error) {
 	return err == nil, err
 }
 
-// STRM files mirror the drive. Publish the complete new link atomically when a
-// replacement changes the file ID at an existing path.
-func writeSTRM(name string, body []byte) (bool, error) {
-	old, err := os.ReadFile(name)
-	if err == nil && bytes.Equal(old, body) {
-		return false, nil
-	}
-	if err != nil && !os.IsNotExist(err) {
+var errSTRMConflict = errors.New("STRM 同名冲突")
+
+// A signed link identifies its provider, account and cloud file even after the
+// public address changes. The caller supplies the previous signed route only
+// for the same file or a replacement confirmed by the organizer.
+func writeSTRM(name, baseURL, route, previousRoute string) (bool, error) {
+	body := []byte(strings.TrimRight(baseURL, "/") + route + "\n")
+	conflict := fmt.Errorf("%w：%s，已保留原文件并停止本次生成", errSTRMConflict, name)
+	info, err := os.Lstat(name)
+	exists := err == nil
+	if exists {
+		if !info.Mode().IsRegular() || info.Size() > 16384 {
+			return false, conflict
+		}
+		old, err := os.ReadFile(name)
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(old, body) {
+			return false, nil
+		}
+		address := strings.TrimSpace(string(old))
+		u, err := url.Parse(address)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return false, conflict
+		}
+		matches := func(signedRoute string) bool {
+			path, query, found := strings.Cut(signedRoute, "?")
+			return found && u.RawQuery == query && strings.HasSuffix(u.EscapedPath(), path)
+		}
+		if !matches(route) && !matches(previousRoute) {
+			return false, conflict
+		}
+	} else if !os.IsNotExist(err) {
 		return false, err
 	}
 	dir := filepath.Dir(name)
@@ -118,7 +147,41 @@ func writeSTRM(name string, body []byte) (bool, error) {
 	if closeErr != nil {
 		return false, closeErr
 	}
-	if err = os.Rename(f.Name(), name); err != nil {
+	if !exists {
+		// Link publishes a complete file only if the destination is still free.
+		// Mounts without hard links still support exclusive creation. Write through
+		// that handle so a newly arriving file can never be replaced by rename.
+		if err = os.Link(f.Name(), name); err == nil {
+			return true, nil
+		}
+		if !os.IsExist(err) {
+			var target *os.File
+			target, err = os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+			if err == nil {
+				info, statErr := target.Stat()
+				_, err = target.Write(body)
+				closeErr := target.Close()
+				if err == nil {
+					err = closeErr
+				}
+				if err != nil && statErr == nil {
+					if current, e := os.Lstat(name); e == nil && os.SameFile(info, current) {
+						_ = os.Remove(name)
+					}
+				}
+				return err == nil, err
+			}
+		}
+		if os.IsExist(err) {
+			// Another worker published between the initial lookup and exclusive creation.
+			return writeSTRM(name, baseURL, route, previousRoute)
+		}
+		return false, err
+	}
+	if current, err := os.Lstat(name); err != nil || !os.SameFile(info, current) {
+		return false, conflict
+	}
+	if err := os.Rename(f.Name(), name); err != nil {
 		return false, err
 	}
 	return true, nil

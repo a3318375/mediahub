@@ -142,3 +142,57 @@ func TestDueBeijingAndDisabled(t *testing.T) {
 		t.Fatal("disabled rule ran")
 	}
 }
+
+func TestQuarkReceiptScopesOnlyTransferredFilesAndFolders(t *testing.T) {
+	g, r := fixture()
+	r.Recursive, r.TypeHint, r.Binding = true, "auto", nil
+	direct := pan115.File{ID: "video", ParentID: "10", Name: "S01E03.mkv", Size: 3}
+	pack := pan115.File{ID: "pack", ParentID: "10", Name: "剧集", Directory: true}
+	season := pan115.File{ID: "season", ParentID: "pack", Name: "Season 02", Directory: true}
+	episode := pan115.File{ID: "episode", ParentID: "season", Name: "EP01.mkv", Size: 2}
+	unrelated := pan115.File{ID: "personal", ParentID: "10", Name: "S01E01.mkv", Size: 2}
+	g.lists["10"] = []pan115.File{direct, pack, unrelated}
+	g.lists["pack"] = []pan115.File{season}
+	g.lists["season"] = []pan115.File{episode}
+	media := download.MediaContext{Title: "剧集", Type: "tv", Provider: "tmdb", ProviderID: "123", Season: 1, Episodes: []int{99}}
+	receipt := TransferReceipt{IDs: []string{"video", "pack", "10", "0"}, Media: media}
+	run := func(extra ...TransferReceipt) Plan {
+		p, err := preview(context.Background(), g, r, nil, nil, false, append([]TransferReceipt{receipt}, extra...), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := run()
+	if len(p.Actions) != 2 || len(p.Issues) != 1 || p.Issues[0].File.ID != "personal" {
+		t.Fatal(p)
+	}
+	for _, a := range p.Actions {
+		if a.Media.ProviderID != "123" || !(a.ID == "episode" && a.Media.Season == 2 && a.Media.Episodes[0] == 1 || a.ID == "video" && a.Media.Season == 1 && a.Media.Episodes[0] == 3) {
+			t.Fatalf("wrong episode identity %+v", a)
+		}
+	}
+	for _, unknown := range []download.MediaContext{{}, {Type: "tv", Title: "剧集", Provider: "douban", ProviderID: "123"}} {
+		unidentified := TransferReceipt{IDs: []string{"video", "personal"}, Media: unknown}
+		if p = run(unidentified); len(p.Actions) != 2 || len(p.Issues) != 1 || p.Issues[0].File.ID != "personal" {
+			t.Fatalf("ordinary share interfered with organizer: %+v", p)
+		}
+		fallback := func(_ context.Context, f pan115.File) (Binding, error) {
+			return Binding{Media: download.MediaContext{Type: "tv", Title: "通过文件名识别"}}, nil
+		}
+		p, err := preview(context.Background(), g, r, fallback, nil, false, []TransferReceipt{unidentified}, nil)
+		if err != nil || len(p.Actions) != 3 {
+			t.Fatalf("ordinary share blocked filename lookup: %+v %v", p, err)
+		}
+	}
+	other := media
+	other.ProviderID = "456"
+	p = run(TransferReceipt{IDs: []string{"pack"}, Media: other})
+	if len(p.Actions) != 0 {
+		t.Fatalf("receipt shared by different shows: %+v", p.Actions)
+	}
+	g.lists["season"] = append(g.lists["season"], pan115.File{ID: "other", ParentID: "season", Name: "另一部剧 S02E02.mkv", Size: 4})
+	if p = run(); len(p.Actions) != 0 {
+		t.Fatalf("mixed works installed from collection: %+v", p.Actions)
+	}
+}

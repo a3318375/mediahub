@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mediahub/internal/download"
 	"mediahub/internal/quark"
 	"mediahub/internal/store"
 
@@ -101,11 +102,12 @@ func (a *API) mountQuark(v1 *gin.RouterGroup) {
 // The polling path is read-only upstream and can never trigger a second save.
 func (a *API) quarkTransfer(c *gin.Context) {
 	var body struct {
-		URL          string `json:"url"`
-		Password     string `json:"password"`
-		CheckOnly    bool   `json:"checkOnly"`
-		Repeat       bool   `json:"repeat"`
-		RetryUnknown bool   `json:"retryUnknown"`
+		URL          string             `json:"url"`
+		Password     string             `json:"password"`
+		CheckOnly    bool               `json:"checkOnly"`
+		Repeat       bool               `json:"repeat"`
+		RetryUnknown bool               `json:"retryUnknown"`
+		Reference    download.Reference `json:"reference"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16384)
 	if c.ShouldBindJSON(&body) != nil {
@@ -164,7 +166,7 @@ func (a *API) quarkTransfer(c *gin.Context) {
 		return
 	}
 	t = store.QuarkTransfer{State: "submitting", Destination: dest.Name}
-	reserved, err := a.store.ReserveQuarkTransfer(account, share, dest.Name, retryUnknown, repeat)
+	reserved, err := a.store.ReserveQuarkTransfer(account, share, dest.Name, dest.ID, retryUnknown, repeat, body.Reference)
 	if err != nil {
 		fail(c, 500, "保存夸克转存记录失败")
 		return

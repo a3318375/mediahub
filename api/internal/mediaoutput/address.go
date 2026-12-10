@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -68,23 +67,15 @@ func PlaybackURL() (string, error) {
 // RuntimeDefaults preserves the saved external address across worker runs/restarts.
 // Only installations that have not learned a browser origin use the fallback.
 func (c Config) RuntimeDefaults(kind string) Config {
-	if kind == "quark-strm" && c.OutputDir == "" {
-		data := os.Getenv("MEDIAHUB_DATA_DIR")
-		if data == "" {
-			data = "/data"
-			if runtime.GOOS == "windows" {
-				data = `D:\tmp\res`
-			}
-		}
-		c.OutputDir = filepath.Join(data, "strm-quark")
-	}
-	if kind == "strm" {
+	if kind == "strm" || kind == "quark-strm" || kind == "strm-shared" {
 		if c.BaseURL == "" {
 			c.BaseURL, _ = PlaybackURL()
 		}
-		c.OutputDir = "/strm"
-		if runtime.GOOS == "windows" {
-			c.OutputDir = `D:\tmp\res\strm`
+		if c.OutputDir == "" {
+			c.OutputDir = "/strm"
+			if runtime.GOOS == "windows" {
+				c.OutputDir = `D:\tmp\res\strm`
+			}
 		}
 	}
 	return c

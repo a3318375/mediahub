@@ -100,10 +100,10 @@ func (u *Updater) refresh(ctx context.Context, id, scheduledDate string) (anime.
 	if e != nil {
 		return s, e
 	}
-	if s.Completed || (scheduledDate != "" && (!s.Enabled || s.LastScheduledDate == scheduledDate)) {
+	if scheduledDate != "" && (s.Completed || !s.Enabled || s.LastScheduledDate == scheduledDate) {
 		return s, nil
 	}
-	if anime.Covered(s.KnownEpisodes, s.TotalEpisodes) {
+	if scheduledDate != "" && anime.Covered(s.KnownEpisodes, s.TotalEpisodes) {
 		s.Completed = true
 		return u.Store.SaveAnimeRefresh(s)
 	}
@@ -114,7 +114,7 @@ func (u *Updater) refresh(ctx context.Context, id, scheduledDate string) (anime.
 	if ctx.Err() != nil {
 		return s, ctx.Err()
 	}
-	if anime.Covered(s.KnownEpisodes, s.TotalEpisodes) {
+	if scheduledDate != "" && anime.Covered(s.KnownEpisodes, s.TotalEpisodes) {
 		s.Completed = true
 		return u.Store.SaveAnimeRefresh(s)
 	}

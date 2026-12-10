@@ -5,6 +5,7 @@ import { schemas } from './lib/settings-schema';
 import { directoryIdFromInput } from '@/lib/download-api';
 import type { SettingsResponse, SettingsSection, SettingValue } from '@/lib/settings-api';
 import { requestError } from './live-api';
+import type { Drive, OutputConfig } from './lib/media-output-api';
 import { DirectoryPicker } from './live-download';
 import type { LiveApi, LiveSession, LiveUser } from './live-api';
 import { AccountSettings, LiveKeys, ResourceSettings } from './live-settings-panels';
@@ -13,7 +14,7 @@ import { SectionHeading } from './ui';
 import { options } from './model';
 
 type Values = Record<string, SettingValue>;
-type Field = { key: string; label: string; initial?: string | boolean | number; secret?: boolean; readOnly?: boolean; choices?: string[]; directory?: boolean | 'quark' };
+type Field = { key: string; label: string; initial?: string | boolean | number; secret?: boolean; checkbox?: boolean; readOnly?: boolean; choices?: string[]; directory?: boolean | 'quark' };
 type Source = {
   id: string;
   title?: string;
@@ -62,13 +63,40 @@ const basicSources: Source[] = [
 ];
 const searchSources = [section('search', schemaFields('search'))];
 const notificationSources = [section('notifications', schemaFields('notifications'))];
-const organizeSources: Source[] = [{
+function sharedStage(kind: 'organize-shared' | 'strm-shared'): Source {
+  const strm = kind === 'strm-shared';
+  const display = (config: OutputConfig) => valuesOnly({
+    outputDir: config.outputDir, baseUrl: config.baseUrl, cron: config.cron,
+    enable115: config.drives?.includes('115') ?? true,
+    enableQuark: config.drives?.includes('quark') ?? true,
+  });
+  return {
+    id: kind, title: '共用设置',
+    fields: [
+      { key: 'enable115', label: '115 网盘', initial: true, checkbox: true },
+      { key: 'enableQuark', label: '夸克网盘', initial: true, checkbox: true },
+      ...(strm ? [{ key: 'outputDir', label: 'STRM 输出目录' }, { key: 'baseUrl', label: '播放服务地址（播放器可访问的 MediaHub 地址）' }] : []),
+      { key: 'cron', label: '定时规则（北京时间）' },
+    ],
+    load: async (api, signal) => display((await api.outputConfig(kind, signal)).config),
+    save: async (api, changes, { values }) => {
+      const next = { ...values, ...changes };
+      const drives: Drive[] = [];
+      if (next.enable115) drives.push('115');
+      if (next.enableQuark) drives.push('quark');
+      const { config } = await api.saveOutputConfig(kind, {
+        ...(strm ? { outputDir: String(next.outputDir).trim(), baseUrl: String(next.baseUrl).trim() } : {}),
+        cron: String(next.cron ?? '').trim(), drives,
+      });
+      return display(config);
+    },
+  };
+}
+const organizeSources: Source[] = [sharedStage('organize-shared'), {
   id: 'organize', title: '115 网盘',
   fields: [
-    { key: 'sourceId', label: '来源目录（115）', directory: true }, { key: 'targetId', label: '输出目录（115）', directory: true },
-    { key: 'cron', label: '定时规则（北京时间）' },
-    { key: 'enabled', label: '定时整理已启用', initial: false, readOnly: true },
-    { key: 'scheduleError', label: '定时规则错误', readOnly: true },
+    { key: 'sourceId', label: '待整理目录（115）', directory: true },
+    { key: 'targetId', label: '已整理目录（115）', directory: true },
   ],
   load: async (api, signal) => valuesOnly({ ...await api.organizeConfig(signal) }),
   save: async (api, changes, { values }) => {
@@ -76,60 +104,47 @@ const organizeSources: Source[] = [{
     return valuesOnly({ ...await api.saveOrganizeConfig({
       sourceId: directoryIdFromInput(String(next.sourceId ?? '')),
       targetId: directoryIdFromInput(String(next.targetId ?? '')),
-      cron: String(next.cron ?? ''),
     }) });
   },
 }, {
   id: 'quark-organize', title: '夸克网盘',
   fields: [
-    {key:'quarkSource', label:'MediaHub 专用待整理目录（夸克转存至此）', directory:'quark'},
-    {key:'quarkTarget', label:'已整理目录（夸克）', directory:'quark'},
-    {key:'quarkCron', label:'定时整理（北京时间）'},
+    { key: 'quarkSource', label: 'MediaHub 专用待整理目录（夸克转存至此）', directory: 'quark' },
+    { key: 'quarkTarget', label: '已整理目录（夸克）', directory: 'quark' },
   ],
-  load: async (api,signal) => quarkOrganizeValues(await api.quarkOrganizeConfig(signal)),
-  save: async (api,changes,{values}) => {
-    const next={...values,...changes};
-    return quarkOrganizeValues(await api.saveQuarkOrganize({sourceId:String(next.quarkSource).trim(),targetId:String(next.quarkTarget ?? '').trim(),cron:String(next.quarkCron ?? '').trim()}));
+  load: async (api, signal) => quarkOrganizeValues(await api.quarkOrganizeConfig(signal)),
+  save: async (api, changes, { values }) => {
+    const next = { ...values, ...changes };
+    return quarkOrganizeValues(await api.saveQuarkOrganize({
+      sourceId: String(next.quarkSource ?? '').trim(), targetId: String(next.quarkTarget ?? '').trim(),
+    }));
   },
 }];
 function quarkOrganizeValues(config: Awaited<ReturnType<LiveApi['quarkOrganizeConfig']>>) {
-  return valuesOnly({quarkSource:config.sourceId || '', quarkTarget:config.targetId || '',quarkCron:config.cron || ''});
+  return valuesOnly({ quarkSource: config.sourceId || '', quarkTarget: config.targetId || '' });
 }
-function outputSources(kind: 'strm' | 'scraping'): Source[] {
-  return [{
-    id: kind,
-    fields: kind === 'strm' ? [
-      { key: 'sourceId', label: '来源目录（115）', directory: true }, { key: 'outputDir', label: '输出目录' },
-      { key: 'cron', label: '定时规则（北京时间）' }, { key: 'baseUrl', label: '播放服务地址' },
-    ] : [{ key: 'outputDir', label: '刮削目录' }],
-    load: async (api, signal) => valuesOnly({ ...(await api.outputConfig(kind, signal)).config }),
-    save: async (api, changes, { values }) => {
-      const next = { ...values, ...changes };
-      const sourceId = String(next.sourceId ?? '');
-      const body = { sourceId: kind === 'strm' && sourceId.trim() ? directoryIdFromInput(sourceId) : sourceId,
-        outputDir: String(next.outputDir ?? ''), baseUrl: String(next.baseUrl ?? ''), cron: kind === 'strm' ? String(next.cron ?? '') : '' };
-      return valuesOnly({ ...(await api.saveOutputConfig(kind, body)).config });
-    },
-  }];
-}
-function quarkOutputValues(config: Awaited<ReturnType<LiveApi['outputConfig']>>['config']) {
-  return valuesOnly({quarkLibrary:config.sourceId || '',quarkOutput:config.outputDir,quarkAddress:config.baseUrl,quarkSchedule:config.cron});
-}
-const strmSources: Source[] = [{...outputSources('strm')[0],title:'115 网盘'},{
-  id:'quark-strm',title:'夸克网盘',
-  fields:[
-    {key:'quarkLibrary',label:'来源目录（随夸克已整理目录更新）',readOnly:true},
-    {key:'quarkOutput',label:'夸克 STRM 输出目录'},
-    {key:'quarkSchedule',label:'定时生成（北京时间）'},
-    {key:'quarkAddress',label:'播放服务地址（播放器可访问的 MediaHub 地址）'},
-  ],
-  load:async (api,signal)=>quarkOutputValues((await api.outputConfig('quark-strm',signal)).config),
-  save:async (api,changes,{values})=>{
-    const next={...values,...changes};
-    return quarkOutputValues((await api.saveOutputConfig('quark-strm',{sourceId:String(next.quarkLibrary),outputDir:String(next.quarkOutput),baseUrl:String(next.quarkAddress).trim(),cron:String(next.quarkSchedule).trim()})).config);
+const strmSources: Source[] = [sharedStage('strm-shared'), {
+  id: 'strm', title: '115 网盘',
+  fields: [{ key: 'sourceId', label: '来源目录（115）', directory: true }],
+  load: async (api, signal) => valuesOnly({ sourceId: (await api.outputConfig('strm', signal)).config.sourceId }),
+  save: async (api, changes) => {
+    const { config } = await api.saveOutputConfig('strm', { sourceId: directoryIdFromInput(String(changes.sourceId)) });
+    return valuesOnly({ sourceId: config.sourceId });
+  },
+}, {
+  id: 'quark-strm', title: '夸克网盘',
+  fields: [{ key: 'quarkLibrary', label: '来源目录（夸克）', directory: 'quark' }],
+  load: async (api, signal) => valuesOnly({ quarkLibrary: (await api.outputConfig('quark-strm', signal)).config.sourceId }),
+  save: async (api, changes) => {
+    const { config } = await api.saveOutputConfig('quark-strm', { sourceId: String(changes.quarkLibrary).trim() });
+    return valuesOnly({ quarkLibrary: config.sourceId });
   },
 }];
-const scrapingSources = outputSources('scraping');
+const scrapingSources: Source[] = [{
+  id: 'scraping', fields: [{ key: 'outputDir', label: '刮削目录' }],
+  load: async (api, signal) => valuesOnly({ ...(await api.outputConfig('scraping', signal)).config }),
+  save: async (api, changes) => valuesOnly({ ...(await api.saveOutputConfig('scraping', { outputDir: String(changes.outputDir) })).config }),
+}];
 
 function ServerSettingsForm({ api, sources, title, description, onSaved }: {
   api: LiveApi; sources: Source[]; title: string; description?: string; onSaved?: (values: Values) => void;
@@ -208,6 +223,9 @@ function ServerSettingsForm({ api, sources, title, description, onSaved }: {
     const { key, label, initial, readOnly, secret, choices } = field;
     const value = draft[key] ?? valueFor(source, field);
     if (key === 'scheduleError' && !value) return null;
+    if (field.checkbox) return <label className="row" key={key}>
+      <input type="checkbox" checked={value === true} disabled={busy} onChange={event => edit(key, event.target.checked)} />{label}
+    </label>;
     if (typeof initial === 'boolean') return <label className="switch-row" key={key}><span>{label}</span>
       <Switch aria-label={label} checked={value === true} disabled={busy || readOnly} onCheckedChange={next => edit(key, next)} /></label>;
     if (choices && (choices.includes(String(value)) || !value)) return <Select key={key} label={label} value={String(value)}
@@ -262,8 +280,8 @@ export function LiveSettings({ api, user, onUser, onSession, menuSources, onMenu
   return <SettingsLayout panels={{
     menus: <ServerSettingsForm api={api} title="菜单管理" description="选择侧边栏显示的模块。" sources={menus} onSaved={onMenus} />,
     basic: <ServerSettingsForm api={api} title="基础配置" description="配置 Emby、TMDB、网盘和漫画服务，查看音乐及书库地址。" sources={basicSources} />,
-    organize: <ServerSettingsForm api={api} title="媒体整理" description="两个网盘各自扫描待整理目录。夸克可先只配置待整理目录用于转存；选择已整理目录后可手动整理或设置定时规则。" sources={organizeSources} />,
-    strm: <ServerSettingsForm api={api} title="STRM 生成" description="配置生成目录、播放地址和定时规则。" sources={strmSources} />,
+    organize: <ServerSettingsForm api={api} title="媒体整理" description="手动或定时整理时，勾选的网盘各自扫描待整理目录。夸克转存会进入 MediaHub 专用待整理目录。" sources={organizeSources} />,
+    strm: <ServerSettingsForm api={api} title="STRM 生成" description="手动或定时生成时，勾选的网盘各自扫描来源目录，共用输出目录和播放服务地址。" sources={strmSources} />,
     scraping: <ServerSettingsForm api={api} title="元数据刮削" description="配置服务端手动刮削的目录。" sources={scrapingSources} />,
     rules: <ServerSettingsForm api={api} title="搜索规则" sources={searchSources} />,
     search: <ResourceSettings api={api} />,

@@ -20,7 +20,7 @@ func (c *Client) TVSchedule(ctx context.Context, key, id string, season int) (tv
 		Rating float64 `json:"vote_average"`
 	}
 	if key == "" {
-		return tv.Metadata{}, fmt.Errorf("请先配置 TMDB API Key；当前按每日搜索回退")
+		return tv.Metadata{}, fmt.Errorf("请先配置 TMDB API Key")
 	}
 	if err := c.get(ctx, key, "/tv/"+id, url.Values{}, 12*time.Hour, &show, nil, func() error {
 		if show.Name == "" {

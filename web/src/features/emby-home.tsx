@@ -122,8 +122,8 @@ function EmbyDashboard({ go, api }: EmbyProps) {
     const { signal } = controller;
     api.embyDashboard(signal).then(result => { if (!signal.aborted) setData(result); })
       .catch(reason => { if (!signal.aborted) setError(requestError(reason, '无法读取 Emby 媒体库。')); });
-    Promise.all([api.animeList(signal), api.tvSubscriptions(signal)]).then(lists => {
-      if (!signal.aborted) setSubscriptions(lists.flat().filter(item => item.enabled).length);
+    api.animeList(signal).then(items => {
+      if (!signal.aborted) setSubscriptions(items.filter(item => item.enabled).length);
     }).catch(() => {});
     api.downloadTasks(signal).then(result => {
       if (!signal.aborted) setDownloads(result.items.filter(task => task.state === 'downloading').length);
@@ -160,7 +160,7 @@ function EmbyDashboard({ go, api }: EmbyProps) {
     </div>
     <div className="metrics">
       <MetricCard compact label="媒体库作品" value={data && libraries.reduce((total, item) => total + item.count, 0)} suffix=" 部" context="主媒体库" />
-      <MetricCard compact label="启用订阅" value={subscriptions} suffix=" 项" context="动漫和追剧" />
+      <MetricCard compact label="启用订阅" value={subscriptions} suffix=" 项" context="动漫订阅" />
       <MetricCard compact label="下载中" value={downloads} suffix=" 项" context="媒体处理中的任务" />
     </div>
     {stats && <div className="row muted" role="group" aria-label="媒体分类统计">

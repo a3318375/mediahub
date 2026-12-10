@@ -16,15 +16,15 @@ import (
 type Lookup func(context.Context, pan115.File) (Binding, error)
 
 func Preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup) (Plan, error) {
-	return preview(ctx, g, r, lookup, nil, false)
+	return preview(ctx, g, r, lookup, nil, false, nil, nil)
 }
 
 // PreviewFiles verifies only known pending artifacts instead of crawling the drive.
 func PreviewFiles(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, candidates []pan115.File) (Plan, error) {
-	return preview(ctx, g, r, lookup, candidates, true)
+	return preview(ctx, g, r, lookup, candidates, true, nil, nil)
 }
 
-func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, candidates []pan115.File, targeted bool) (Plan, error) {
+func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, candidates []pan115.File, targeted bool, receipts []TransferReceipt, cached Lookup) (Plan, error) {
 	p := Plan{Rule: r, State: "preview", Actions: []Action{}, Issues: []Issue{}}
 	if err := ValidateRule(r); err != nil {
 		return p, err
@@ -69,8 +69,10 @@ func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, ca
 	files := []pan115.File{}
 	visited := map[string]bool{}
 	parentTitles := map[string]string{}
-	var scan func(string) error
-	scan = func(id string) error {
+	folders := map[string]pan115.File{}
+	incompleteRoots := map[string]bool{}
+	var scan func(string, string) error
+	scan = func(id, top string) error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
@@ -88,11 +90,19 @@ func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, ca
 			}
 			if f.Directory {
 				if r.Recursive && !targets[f.ID] && !legacyReplacementDir.MatchString(f.Name) {
+					if len(receipts) > 0 && !visited[f.ID] {
+						folders[f.ID] = f
+					}
 					parentTitles[f.ID] = f.Name
 					if nonTitleFolder.MatchString(f.Name) {
 						parentTitles[f.ID] = parentTitles[id]
 					}
-					if e = scan(f.ID); e != nil {
+					root := top
+					if id == r.SourceID {
+						root = f.ID
+					}
+					if e = scan(f.ID, root); e != nil {
+						incompleteRoots[root] = true
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -186,10 +196,11 @@ func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, ca
 				p.Issues = append(p.Issues, Issue{f, "scope", "文件不在此规则的未整理目录内，或位于目标/排除目录"})
 			}
 		}
-	} else if err = scan(r.SourceID); err != nil {
+	} else if err = scan(r.SourceID, ""); err != nil {
 		return p, err
 	}
 	issue := func(f pan115.File, code, message string) { p.Issues = append(p.Issues, Issue{f, code, message}) }
+	matches := matchTransferredFiles(receipts, files, folders, r.SourceID, incompleteRoots)
 	videos := map[string]int{}
 	for _, f := range files {
 		if !IsVideo(f.Name) {
@@ -200,7 +211,24 @@ func preview(ctx context.Context, g pan115.FileReader, r Rule, lookup Lookup, ca
 			continue
 		}
 		b := Binding{}
-		if lookup != nil {
+		if receipt, ok := matches[f.ID]; ok {
+			if receipt.conflict {
+				issue(f, "binding", "转存回执中的作品身份与包内文件或其他回执冲突，请手动核对")
+				continue
+			}
+			b.Media = receipt.media
+			if cached != nil {
+				previous, e := cached(ctx, f)
+				if e != nil {
+					issue(f, "binding", e.Error())
+					continue
+				}
+				if previous.Media.Title != "" && !sameReceiptWork(previous.Media, b.Media) {
+					issue(f, "binding", "已有作品绑定与夸克转存回执冲突，请手动核对")
+					continue
+				}
+			}
+		} else if lookup != nil {
 			query := f
 			if title, _, _ := Guess(f.Name, "auto"); title == "" && parentTitles[f.ParentID] != "" {
 				query.Name = parentTitles[f.ParentID] + " " + f.Name

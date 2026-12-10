@@ -32,14 +32,12 @@ import {
   type LiveUser,
 } from "@/features/live-api"
 import { LiveDiscovery, Rankings, MediaDetail } from "@/features/catalog"
-import { LiveSeriesCalendar, LiveTVEditor } from "@/features/live-calendar"
-import { LiveTVEpisodes } from "@/features/live-tv-episodes"
+import { LiveSeriesCalendar } from "@/features/live-calendar"
 import {
   mediaContextFromRecord,
   type DownloadMediaContext,
 } from "@/lib/download-api"
 import type { SettingValue } from "@/lib/settings-api"
-import type { TVDraft } from "@/features/lib/media-service"
 import type { Media } from "@/features/model"
 import { Button } from "@/components/ui/button"
 import "@/features/workspace.css"
@@ -189,7 +187,6 @@ function Workspace({
   const [detail, setDetail] = useState<Media>()
   const [failure, setFailure] = useState<{ id: string; message: string }>()
   const [retry, setRetry] = useState(0)
-  const [draft, setDraft] = useState<TVDraft>()
   const [notice, setNotice] = useState("")
   const [activity, setActivity] = useState<string[]>([])
   const favoritesKey = "mediahub.shadcn.favorites." + (user.id || user.account)
@@ -427,36 +424,7 @@ function Workspace({
                     onRetry={() => setRetry((r) => r + 1)}
                     onFavorite={favorite}
                     onSearch={searchWork}
-                    hideSubscribe={page === "calendar"}
-                    onSubscribe={(item) => {
-                      const id = liveIdentity(item.id)
-                      const tmdbId =
-                        item.detail?.tmdbId ||
-                        (id?.source === "tmdb" ? id.sourceId : "")
-                      if (tmdbId)
-                        setDraft({
-                          title: item.title,
-                          tmdbId,
-                          season: 0,
-                          source: "pansou",
-                          channels: [],
-                          enabled: true,
-                          match: "",
-                          exclude: "",
-                        })
-                    }}
-                  >
-                    {page === "calendar" && (
-                      <LiveTVEpisodes
-                        api={api}
-                        tmdbId={
-                          current.detail?.tmdbId ||
-                          liveIdentity(current.id)!.sourceId
-                        }
-                        notify={notify}
-                      />
-                    )}
-                  </MediaDetail>
+                  />
                 ) : (
                   <section>
                     <Button variant="ghost" onClick={backToList}>
@@ -485,10 +453,7 @@ function Workspace({
                   api={api}
                   notify={notify}
                   onOpen={openWork}
-                  discover={() => {
-                    navigate(pathFor("discover"))
-                    notify("在剧集详情中点击「订阅此剧」。")
-                  }}
+                  discover={() => navigate(pathFor("discover"))}
                 />
               ) : page === "processing" ? (
                 <LiveProcessing
@@ -511,18 +476,6 @@ function Workspace({
                   onMenus={setMenus}
                 />
               ) : null}
-              {draft && (
-                <LiveTVEditor
-                  api={api}
-                  value={draft}
-                  close={() => setDraft(undefined)}
-                  saved={() => {
-                    setDraft(undefined)
-                    notify("已添加追剧订阅。")
-                    navigate(pathFor("calendar"))
-                  }}
-                />
-              )}
             </div>
           </Suspense>
           <div

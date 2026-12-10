@@ -94,25 +94,18 @@ func run() error {
 		})
 	}
 	organizer := &organize.Service{Store: db, Factory: downloads.Factory}
-	tvUpdater := tv.New(db)
+	tvCalendar := tv.New(db)
 	tvClient := tmdb.NewClient()
-	tvUpdater.Metadata = func(ctx context.Context, id string, season int) (tv.Metadata, error) {
+	tvCalendar.Metadata = func(ctx context.Context, id string, season int) (tv.Metadata, error) {
 		key, err := db.ReadSecret("tmdb", "tmdb.apiKey")
 		if err != nil {
 			return tv.Metadata{}, err
 		}
 		return tvClient.TVSchedule(ctx, key, id, season)
 	}
-	tvUpdater.Search = search.SearchTV
-	tvUpdater.TGSearch = tv.NewChannelReader().Search
-	if !automationPaused {
-		background.Go(func(ctx context.Context) {
-			tvUpdater.Run(ctx, func(message string) { _ = db.RecordLog("追剧", "WARN", message) })
-		})
-	}
 	handler := httpapi.NewRouterWithBackground(db, updater, downloads, organizer, background, search.Handler(), search.MetaHandler(), search.CheckHandler())
 	replacements := &tv.ReplacementService{Store: db, Downloads: downloads, Organizer: organizer}
-	httpapi.MountTV(handler, db, tvUpdater, replacements)
+	httpapi.MountTV(handler, db, tvCalendar, replacements)
 	httpapi.MountCompleteResourceSearch(handler, db, search.CompleteHandler())
 	// Only explicitly submitted replacement jobs run here, even during a review
 	// process that pauses general scheduled automation.

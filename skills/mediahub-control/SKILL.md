@@ -1,6 +1,6 @@
 ---
 name: mediahub-control
-description: 通过 mediahub API 探索影视、搜索资源、管理动漫和剧集订阅、下载与设置。
+description: 通过 mediahub API 探索影视、搜索资源、管理动漫订阅和追剧日历、下载与设置。
 metadata:
   hermes:
     tags: [mediahub, media, subscriptions]
@@ -8,7 +8,7 @@ metadata:
 
 # mediahub 操作
 
-所有操作经过用户自己的 mediahub。不要直接调用 TMDB、Mikan、PanSou、Telegram 或网盘来替代系统业务流程。用户要求订阅时，必须保存系统订阅，不能只搜索链接或直接下载。
+所有操作经过用户自己的 mediahub。不要直接调用 TMDB、Mikan、PanSou、Telegram 或网盘来替代系统业务流程。用户要求订阅动漫时，必须保存系统订阅，不能只搜索链接或直接下载。
 
 ## 配置与调用
 
@@ -28,7 +28,7 @@ python scripts/mediahub_api.py GET /api/v1/media/providers
 
 ## 任务入口
 
-- 影视探索、电影/电视剧详情、榜单、PanSou、剧集订阅：读 [media-and-search.md](references/media-and-search.md)。
+- 影视探索、电影/电视剧详情、榜单、PanSou、手动更新电视剧、追剧日历：读 [media-and-search.md](references/media-and-search.md)。
 - 动漫订阅、Mikan 来源、字幕组、规则预览、保存和刷新：读 [anime.md](references/anime.md)。
 - 下载、进度和修改设置：读 [downloads-and-settings.md](references/downloads-and-settings.md)。
 

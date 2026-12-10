@@ -19,6 +19,9 @@ type memoryOrganize struct {
 func (*memoryOrganize) ReadSecret(string, string) (string, error) {
 	return "UID=123_A1; CID=fixture; SEID=fixture", nil
 }
+func (m *memoryOrganize) OrganizeSchedule() (Schedule, error) {
+	return Schedule{Cron: m.rule.Cron}, nil
+}
 func (m *memoryOrganize) OrganizeRules() ([]Rule, error)    { return []Rule{m.rule}, nil }
 func (m *memoryOrganize) OrganizeRule(string) (Rule, error) { return m.rule, nil }
 func (m *memoryOrganize) OrganizePlans(active bool) ([]Plan, error) {
@@ -36,8 +39,9 @@ func (m *memoryOrganize) CreateOrganizePlan(p Plan) (Plan, error) {
 	m.plans[p.ID] = p
 	return p, nil
 }
-func (m *memoryOrganize) SaveOrganizePlan(p Plan) error          { m.plans[p.ID] = p; return nil }
-func (*memoryOrganize) OrganizeRan(string, string) (bool, error) { return false, nil }
+func (m *memoryOrganize) SaveOrganizePlan(p Plan) error                           { m.plans[p.ID] = p; return nil }
+func (*memoryOrganize) OrganizeRan(string, string) (bool, error)                  { return false, nil }
+func (*memoryOrganize) QuarkSavedItems(string, string) ([]TransferReceipt, error) { return nil, nil }
 func (*memoryOrganize) OrganizeLookup(string) Lookup {
 	return func(context.Context, pan115.File) (Binding, error) {
 		return Binding{Ready: true, Media: download.MediaContext{Type: "anime", Title: "死神", Season: 1, Offset: -40}}, nil
@@ -315,5 +319,25 @@ func TestWorkFolderRecognizesLegacyMovieAndKeepsRemake(t *testing.T) {
 	a := Action{ID: "81", TargetName: "Film (1998) [tmdbid=12] - 4K.mkv", Media: download.MediaContext{Type: "movie", Title: "Film", Year: 1998}}
 	if !sameEdition(&a, pan115.File{ID: "80", Name: "Film (1998) - 720P.mp4"}) || sameEdition(&a, pan115.File{ID: "79", Name: "Film (2025) - 720P.mp4"}) {
 		t.Fatal("incorrect movie replacement")
+	}
+}
+
+func TestQuarkReplaceConfirmedEpisodeOnly(t *testing.T) {
+	for _, tc := range []struct{ providerID, want string }{{"123", "completed"}, {"", "conflict"}} {
+		repo, g, s := incrementalFixture()
+		s.Quark = true
+		next := pan115.File{ID: "incoming", ParentID: "30", Name: "Film.S01E01.mkv", Size: 20}
+		old := pan115.File{ID: "old", ParentID: "20", Name: "Film - S01E01.mkv", Size: 10}
+		other := pan115.File{ID: "other", ParentID: "20", Name: "Film - S01E02.mkv", Size: 20}
+		for _, f := range []pan115.File{next, old, other} {
+			g.data[f.ID] = f
+		}
+		p := Plan{Rule: repo.rule, ID: "plan", State: "running", Actions: []Action{{ID: next.ID, Source: next, Media: download.MediaContext{Type: "tv", Provider: "tmdb", ProviderID: tc.providerID, Title: "Film", Season: 1, Episodes: []int{1}}, TargetParentID: "20", TargetName: old.Name, State: "planned"}}}
+		if err := s.execute(context.Background(), g, &p, 0); err != nil {
+			t.Fatal(err)
+		}
+		if p.Actions[0].State != tc.want || g.data[other.ID].ID == "" || (g.data[old.ID].ID == "") != (tc.want == "completed") {
+			t.Fatalf("episode handling: %+v, %+v", p.Actions, g.data)
+		}
 	}
 }

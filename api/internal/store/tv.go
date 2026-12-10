@@ -7,8 +7,33 @@ import (
 	"fmt"
 	"time"
 
+	"mediahub/internal/download"
 	"mediahub/internal/tv"
 )
+
+// Record the first confirmed transfer once per TMDB show, including shows
+// already present as individual seasons in older installations.
+func recordTransferredTV(tx *sql.Tx, ref download.Reference, at string) error {
+	v, ok := tv.CalendarEntry(ref, at)
+	if !ok {
+		return nil
+	}
+	var existing string
+	err := tx.QueryRow(`SELECT id FROM tv_subscriptions WHERE json_extract(data,'$.tmdbId')=? ORDER BY id LIMIT 1`, v.TMDBID).Scan(&existing)
+	if err == nil {
+		_, err = tx.Exec(`UPDATE tv_subscriptions SET data=json_set(data,'$.recordedAt',?) WHERE id=? AND json_extract(data,'$.recordedAt') IS NULL`, at, existing)
+		return err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO tv_subscriptions(id,data) VALUES(?,?)`, v.ID, string(data))
+	return err
+}
 
 func (s *Store) ListTV() ([]tv.Subscription, error) {
 	rows, err := s.db.Query(`SELECT data FROM tv_subscriptions ORDER BY id`)
@@ -110,6 +135,7 @@ func (s *Store) SaveTVRefresh(v tv.Subscription) (tv.Subscription, error) {
 		return current, nil
 	}
 	v.Draft = current.Draft
+	v.RecordedAt = current.RecordedAt
 	v.Replacements = current.Replacements
 	v.Source = tv.SourceOf(v.Draft)
 	data, err := json.Marshal(v)

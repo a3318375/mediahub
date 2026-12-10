@@ -6,7 +6,7 @@ import { Clapperboard, RefreshCw, Trash2 } from 'lucide-react';
 import { is115ShareURL } from '@/lib/download-api';
 import type { DownloadTask } from '@/lib/download-api';
 import type { OrganizeMediaItem } from '@/lib/organize-api';
-import type { OutputJob } from './lib/media-output-api';
+import type { Drive, OutputJob } from './lib/media-output-api';
 import { requestError, type LiveApi } from './live-api';
 import { ResourceDownload, type DownloadResource } from './live-download';
 import { PageHeading, Status, WorkspaceTabs } from './ui';
@@ -23,7 +23,7 @@ const states: Record<string, [string, Tone]> = {
   submitted: ['已提交', 'info'], downloading: ['下载中', 'info'], awaiting_files: ['等待文件', 'warning'],
   completed: ['已完成', 'success'], failed: ['失败', 'danger'], cancelled: ['已停止跟踪', 'neutral'],
   paused: ['已暂停','warning'], unknown: ['待确认', 'warning'], running: ['执行中', 'info'], interrupted: ['已中断', 'warning'],
-  completed_with_issues: ['部分完成', 'warning'],
+  completed_with_issues: ['部分完成', 'warning'], skipped: ['已跳过', 'neutral'],
 };
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
 function formatTime(value: string) {
@@ -97,7 +97,7 @@ export function DownloadQueue({ api, tasks, refresh, onDeleted }: { api: LiveApi
       <SearchField id="download-task-search" label="搜索任务" placeholder="搜索下载任务" value={query} onValueChange={setQuery} />
       <Select label="任务状态" value={filter} onValueChange={setFilter} options={[
         { value: 'all', label: '全部状态' },
-        ...Object.entries(states).filter(([value]) => !['running', 'interrupted', 'completed_with_issues'].includes(value))
+        ...Object.entries(states).filter(([value]) => !['running', 'interrupted', 'completed_with_issues', 'skipped'].includes(value))
           .map(([value, [label]]) => ({ value, label })),
       ]} />
       <Button size="sm" onClick={() => { setTitle(''); setUrl(''); setManual(true); }}>新建下载</Button>
@@ -199,51 +199,15 @@ function ProcessingRecords({ mode, items, emptyMessage }: { mode: Mode; items: O
   ]} /></div>;
 }
 
-function QuarkProcessing({api,mode}:{api:LiveApi;mode:'organize'|'strm'}) {
-  const [result,setResult]=useState<Awaited<ReturnType<LiveApi['quarkOrganizeStatus']>>>();
-  const [busy,setBusy]=useState(false);
-  const [notice,setNotice]=useState('');
-  const [error,setError]=useState('');
-  const [revision,setRevision]=useState(0);
-  useEffect(()=>scheduleRequest(()=>{
-    const controller=new AbortController();
-    let timer:ReturnType<typeof setTimeout>;
-    async function load(){
-      try {
-        if(mode==='organize'){
-          const status=await api.quarkOrganizeStatus(controller.signal);
-          if(!controller.signal.aborted)setResult(status);
-        }else{
-          const job=await api.outputConfig('quark-strm',controller.signal);
-          if(!controller.signal.aborted)setResult({configured:job.configured,...job.status});
-        }
-      }catch(reason){if(!controller.signal.aborted)setError(requestError(reason));}
-      if(!controller.signal.aborted)timer=setTimeout(load,10_000);
-    }
-    void load();
-    return ()=>{controller.abort();clearTimeout(timer);};
-  }),[api,mode,revision]);
-  async function run(){
-    setBusy(true);setError('');setNotice('');
-    try{
-      const response=mode==='organize'?await api.runQuarkOrganize():await api.runProcessing('quark-strm');
-      setNotice(response.message);setRevision(value=>value+1);
-    }catch(reason){setError(requestError(reason));}
-    finally{setBusy(false);}
-  }
-  const running=result?.state==='running'||result?.state==='queued';
+type QuarkStatus = Awaited<ReturnType<LiveApi['quarkOrganizeStatus']>>;
+
+function QuarkProcessing({ result, mode }: { result: QuarkStatus; mode: Mode }) {
   return <section className="panel processing-job">
-    <div className="row"><strong>夸克网盘</strong>
-      {result && result.state!=='idle' && <TaskState state={result.state}/>}
-      <Button size="sm" variant="secondary" disabled={!result?.configured||busy||running} onClick={()=>void run()}>
-        {mode==='organize'?'整理夸克待整理目录':'生成夸克 STRM'}
-      </Button>
-    </div>
-    {result && !result.configured && <small className="muted">请先在全局设置中配置夸克{mode==='organize'?'整理目录':'播放服务地址与来源目录'}。</small>}
-    {result?.scanned!==undefined && <small>上次任务扫描 {result.scanned} 项，完成 {result.completed ?? 0} 项</small>}
-    {(error || result?.error) && <p role="alert">{error || result?.error}</p>}
-    {Boolean(result?.issues?.length) && <details><summary>查看未完成原因</summary><ul>{result?.issues?.map((issue,i)=><li key={i}>{issue}</li>)}</ul></details>}
-    {notice && <small role="status">{notice}</small>}
+    <div className="row"><strong>夸克网盘</strong>{result.state !== 'idle' && <TaskState state={result.state}/>}</div>
+    {!result.configured && <small className="muted">请先在全局设置中配置夸克{mode === 'organize' ? '整理目录' : '播放服务地址与来源目录'}。</small>}
+    {result.scanned !== undefined && <small>上次任务扫描 {result.scanned} 项，完成 {result.completed ?? 0} 项</small>}
+    {result.error && <p role="alert">{result.error}</p>}
+    {Boolean(result.issues?.length) && <details><summary>查看未完成原因</summary><ul>{result.issues?.map((issue, i) => <li key={i}>{issue}</li>)}</ul></details>}
   </section>;
 }
 
@@ -251,6 +215,8 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
   const [items, setItems] = useState<OrganizeMediaItem[]>();
   const [tasks, setTasks] = useState<DownloadTask[]>();
   const [job, setJob] = useState<OutputJob>();
+  const [quark, setQuark] = useState<QuarkStatus>();
+  const [drives, setDrives] = useState<Drive[]>();
   const [configured, setConfigured] = useState<boolean>();
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
@@ -260,7 +226,8 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
-  const running = job?.status.state === 'running' || job?.status.state === 'queued';
+  const shared = mode === 'organize' || mode === 'strm';
+  const running = !shared && (job?.status.state === 'running' || job?.status.state === 'queued');
   const refresh = () => setRevision(value => value + 1);
 
   useEffect(() => scheduleRequest(() => {
@@ -269,25 +236,35 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
     let timer: ReturnType<typeof setTimeout>;
     setLoading(true);
     async function load() {
-      const [records, downloads, output, organize] = await Promise.allSettled([
+      const [records, downloads, output, organize, stage, quarkStatus] = await Promise.allSettled([
         api.processingItems(signal), mode === 'downloads' ? api.downloadTasks(signal) : undefined,
         mode === 'strm' || mode === 'scraping' ? api.outputConfig(mode, signal) : undefined,
         mode === 'organize' ? api.organizeConfig(signal) : undefined,
+        shared ? api.outputConfig(mode === 'organize' ? 'organize-shared' : 'strm-shared', signal) : undefined,
+        mode === 'organize' ? api.quarkOrganizeStatus(signal) : mode === 'strm'
+          ? api.outputConfig('quark-strm', signal).then(job => ({ configured: job.configured, ...job.status })) : undefined,
       ]);
       if (signal.aborted) return;
       if (records.status === 'fulfilled') setItems(records.value.items ?? []);
       if (downloads.status === 'fulfilled' && downloads.value) setTasks(downloads.value.items ?? []);
       if (output.status === 'fulfilled') setJob(output.value);
       const rule = organize.status === 'fulfilled' ? organize.value : undefined;
-      setConfigured(mode === 'downloads' ? true : rule ? Boolean(rule.sourceId && rule.targetId) : output.status === 'fulfilled' ? output.value?.configured : undefined);
-      setErrors([records, downloads, output, organize].flatMap((result, index) => result.status === 'rejected'
-        ? [`${['作品记录', '下载任务', '执行状态', '整理配置'][index]}读取失败。${requestError(result.reason)}`] : []));
+      const selected = stage.status === 'fulfilled' && stage.value ? stage.value.config.drives ?? ['115', 'quark'] : undefined;
+      const quark = quarkStatus.status === 'fulfilled' ? quarkStatus.value : undefined;
+      const primaryReady = rule ? Boolean(rule.sourceId && rule.targetId) : output.status === 'fulfilled' && output.value?.configured;
+      setDrives(selected);
+      setQuark(quark);
+      setConfigured(shared
+        ? Boolean((selected?.includes('115') && primaryReady) || (selected?.includes('quark') && quark?.configured))
+        : mode === 'downloads' || Boolean(primaryReady));
+      setErrors([records, downloads, output, organize, stage, quarkStatus].flatMap((result, index) => result.status === 'rejected'
+        ? [`${['作品记录', '下载任务', '执行状态', '整理配置', '网盘选择', '夸克状态'][index]}读取失败。${requestError(result.reason)}`] : []));
       setLoading(false);
       timer = setTimeout(load, 10_000);
     }
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }), [api, mode, revision]);
+  }), [api, mode, revision, shared]);
 
   async function run() {
     setBusy(true);
@@ -312,20 +289,20 @@ function ProcessingPanel({ api, mode }: { api: LiveApi; mode: Mode }) {
       ]} value={kind} onValueChange={setKind} /></div>
       <div className="row processing-actions">
         <Button variant="ghost" size="sm" aria-label="刷新状态" title="刷新状态" disabled={loading || busy} onClick={refresh}><RefreshCw size={16} aria-hidden="true" /></Button>
-        <Button size="sm" disabled={!configured || loading || busy || running} onClick={() => void run()}>{busy ? '正在触发…' : running ? '执行中…' : (mode==='organize'|| mode==='strm'?'115 · ':'') + runLabels[mode]}</Button>
+        <Button size="sm" disabled={!configured || loading || busy || running} onClick={() => void run()}>{busy ? '正在触发…' : running ? '执行中…' : runLabels[mode]}</Button>
       </div>
     </div>
     {errors.map(error => <p key={error} role="alert" className="processing-error">{error}</p>)}
     {runError && <p role="alert" className="processing-error">{runError}</p>}
     {notice && <p role="status" className="muted">{notice}</p>}
-    {configured === false && <p className="muted">请先在全局设置中配置{processingTabs.find(([id]) => id === mode)?.[1]}。</p>}
-    {status && status.state !== 'idle' && <div className="panel processing-job">
-      <div className="row"><TaskState state={status.state} /><span className="muted">{formatTime(status.finishedAt || status.startedAt)}</span></div>
+    {configured === false && <p className="muted">{shared && drives?.length === 0 ? '请先在本任务设置中勾选网盘。' : '请先在全局设置中配置' + processingTabs.find(([id]) => id === mode)?.[1] + '。'}</p>}
+    {(!shared || drives?.includes('115')) && status && status.state !== 'idle' && <div className="panel processing-job">
+      <div className="row">{shared && <strong>115 网盘</strong>}<TaskState state={status.state} /><span className="muted">{formatTime(status.finishedAt || status.startedAt)}</span></div>
       <div className="row processing-job-counts"><span>扫描 {status.scanned}</span><span>完成 {status.completed}</span><span>跳过 {status.skipped}</span><span>失败 {status.failed}</span></div>
       {status.error && <p className="processing-error">{status.error}</p>}
       {!!status.issues?.length && <details><summary>查看未完成原因</summary><ul>{status.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul></details>}
     </div>}
-    {(mode==='organize'||mode==='strm') && <QuarkProcessing api={api} mode={mode}/>}
+    {drives?.includes('quark') && quark && <QuarkProcessing result={quark} mode={mode} />}
     <ProcessingRecords mode={mode} items={visible} emptyMessage={items ? (kind !== 'all' || query.trim() ? '没有符合条件的作品' : '暂无作品处理记录') : loading ? '正在读取最近记录…' : '暂时无法读取作品记录'} />
     {mode === 'downloads' && <DownloadQueue api={api} tasks={tasks ?? []} refresh={refresh}
       onDeleted={id => setTasks(current => current?.filter(task => task.id !== id))} />}

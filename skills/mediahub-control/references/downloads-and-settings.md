@@ -2,17 +2,17 @@
 
 ## 下载
 
-动漫或剧集订阅优先沿用订阅自身的资源选择和自动下载流程。仅当用户明确要求手动下载时提交任务，保留真实作品和订阅关联。
+动漫订阅按订阅规则筛选资源，当前使用 115 下载。手动更新电视剧时，按用户选定的资源走普通转存流程，并携带确认后的作品身份。
 
 `POST /api/v1/downloads`：
 
 ```json
-{"kind":"offline","url":"真实magnet链接","reference":{"source":"search","media":{"type":"movie","title":"真实作品名","provider":"tmdb","providerId":"真实ID"}}}
+{"kind":"offline","url":"真实magnet链接","reference":{"source":"media_search","media":{"type":"movie","title":"真实作品名","provider":"tmdb","providerId":"真实ID"}}}
 ```
 
 省略 directoryId 沿用系统目录。支持的业务类型是 offline、share_transfer，不能假定任意网盘链接均支持。115 分享先用 `POST /api/v1/115/share/list` 请求 `{"url":"分享链接","receiveCode":"","directoryId":"0"}`，读取真实文件 ID。分享转存用 kind=share_transfer；用户要求整份转存时 wholeShare=true，否则提供 fileIds 和对应 sourceDirectoryId。不要编造文件 ID。目录可用 `GET /api/v1/115/directories?parentId=0` 查询。
 
-关联订阅时 reference.source 使用 anime_subscription 或 tv_subscription，sourceId 填已保存订阅 ID。media 中的 season、episodes 使用资源实际季集，不能使用全剧订阅的 season=0。搜索下载使用 source=search，直接指定链接使用 manual。
+关联动漫订阅时 reference.source 使用 anime_subscription，sourceId 填已保存的动漫订阅 ID。盘搜下载使用 media_search，直接指定链接使用 manual。已确认的电视剧使用 type=tv、provider=tmdb 和真实的 providerId。media 中的 season、episodes 取资源实际季集。
 
 返回 `{task,created}`，202 为新任务，200 可能是已有任务。记录 task.id：
 

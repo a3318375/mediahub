@@ -12,6 +12,7 @@ import (
 	"mediahub/internal/mediaoutput"
 	"mediahub/internal/pan115"
 	"mediahub/internal/quark"
+	"mediahub/internal/store"
 )
 
 func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
@@ -25,7 +26,7 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	a.background.Go(quarkJobs.Run)
 	v1.GET("/processing/:kind/config", func(c *gin.Context) {
 		kind := c.Param("kind")
-		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
+		if kind != "strm" && kind != "scraping" && kind != "quark-strm" && kind != "strm-shared" && kind != "organize-shared" {
 			fail(c, 404, "任务类型不存在")
 			return
 		}
@@ -38,7 +39,7 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 	})
 	v1.PUT("/processing/:kind/config", a.requireUser(), func(c *gin.Context) {
 		kind := c.Param("kind")
-		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
+		if kind != "strm" && kind != "scraping" && kind != "quark-strm" && kind != "strm-shared" && kind != "organize-shared" {
 			fail(c, 404, "任务类型不存在")
 			return
 		}
@@ -49,32 +50,92 @@ func (a *API) mountMediaOutput(router *gin.Engine, v1 *gin.RouterGroup) {
 			return
 		}
 		config.OutputDir = strings.TrimSpace(config.OutputDir)
-		if kind == "quark-strm" {
-			current, _, err := a.store.OutputJob(kind)
-			if err != nil {
-				fail(c, 500, "读取夸克目录失败")
+		config.BaseURL = strings.TrimSpace(config.BaseURL)
+		config.Cron = strings.TrimSpace(config.Cron)
+		if kind == "quark-strm" && config.SourceID != "" {
+			a.credentialMu.Lock()
+			defer a.credentialMu.Unlock()
+			if !quark.ValidID(config.SourceID) || config.SourceID == "0" {
+				fail(c, 422, "请选择具体的夸克来源目录")
 				return
 			}
-			config.AccountID, config.SourceID = current.AccountID, current.SourceID
+			client, e := a.quarkClient()
+			if e != nil {
+				fail(c, 422, e.Error())
+				return
+			}
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+			defer cancel()
+			files := client.Files(ctx)
+			f, e := files.GetFile(config.SourceID)
+			if e != nil || !f.Directory {
+				fail(c, 422, "请选择当前夸克账号可访问的来源目录")
+				return
+			}
+			if e = files.ValidateLibrary(config.SourceID); e != nil {
+				fail(c, 422, e.Error())
+				return
+			}
 		}
-		config = config.RuntimeDefaults(kind)
-		config.Cron = strings.TrimSpace(config.Cron)
-		if err := config.Validate(kind); err != nil {
-			fail(c, 400, err.Error())
-			return
-		}
-		if _, err := mediaoutput.SafePath(config.OutputDir); err != nil {
-			fail(c, 400, err.Error())
-			return
-		}
-		if err := a.store.SaveOutputConfig(kind, config); err != nil {
-			fail(c, 409, err.Error())
+		config, err := a.store.SaveOutputConfig(kind, config)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrInvalidOutputConfig):
+				fail(c, 400, err.Error())
+			case errors.Is(err, store.ErrOutputBusy):
+				fail(c, 409, err.Error())
+			default:
+				fail(c, 500, "保存媒体处理设置失败")
+			}
 			return
 		}
 		c.JSON(200, gin.H{"config": config, "configured": true})
 	})
 	v1.POST("/processing/:kind/run", func(c *gin.Context) {
 		kind := c.Param("kind")
+		if kind == "organize-shared" || kind == "strm-shared" {
+			config, _, err := a.store.OutputJob(kind)
+			if err != nil {
+				fail(c, 500, "读取任务设置失败")
+				return
+			}
+			var messages []string
+			accepted := false
+			for _, drive := range []string{"115", "quark"} {
+				if !config.Drives.Selected(drive) {
+					continue
+				}
+				label := "115"
+				if drive == "quark" {
+					label = "夸克"
+				}
+				switch {
+				case kind == "organize-shared":
+					err = a.triggerOrganize(drive)
+				case drive == "quark":
+					err = quarkJobs.Trigger("quark-strm")
+				default:
+					err = jobs.Trigger("strm")
+				}
+				if err != nil {
+					messages = append(messages, label+"："+err.Error())
+				} else {
+					accepted = true
+					messages = append(messages, label+" 已提交")
+				}
+			}
+			if len(messages) == 0 {
+				fail(c, 422, "请先在本任务设置中勾选网盘")
+				return
+			}
+			message := strings.Join(messages, "；")
+			if !accepted {
+				fail(c, 422, message)
+				return
+			}
+			c.JSON(202, gin.H{"message": message})
+			return
+		}
 		if kind != "strm" && kind != "scraping" && kind != "quark-strm" {
 			fail(c, 404, "任务类型不存在")
 			return

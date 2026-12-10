@@ -26,7 +26,7 @@ func MountTV(router *gin.Engine, db *store.Store, service *tv.Service, replaceme
 		group.GET("/:id/files", func(c *gin.Context) {
 			sub, err := db.GetTV(c.Param("id"))
 			if err != nil {
-				fail(c, 404, "追剧订阅不存在")
+				fail(c, 404, "追剧记录不存在")
 				return
 			}
 			files, err := r.Files(sub)
@@ -61,36 +61,11 @@ func MountTV(router *gin.Engine, db *store.Store, service *tv.Service, replaceme
 		})
 	}
 	failure := func(c *gin.Context, err error) {
-		status := 500
-		message := "追剧操作失败"
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			status = 404
-			message = "追剧订阅不存在"
-		case errors.Is(err, store.ErrSubscriptionExists):
-			status = 409
-			message = "该剧或季度已经订阅"
-		case errors.Is(err, tv.ErrBusy):
-			status = 409
-			message = err.Error()
-		case errors.Is(err, tv.ErrIdentityImmutable):
-			status = 400
-			message = err.Error()
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, 404, "追剧记录不存在")
+			return
 		}
-		fail(c, status, message)
-	}
-	bind := func(c *gin.Context) (tv.Draft, bool) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
-		var d tv.Draft
-		if c.ShouldBindJSON(&d) != nil {
-			fail(c, 400, "订阅参数无效")
-			return d, false
-		}
-		if err := tv.Validate(&d); err != nil {
-			fail(c, 400, err.Error())
-			return d, false
-		}
-		return d, true
+		fail(c, 500, "读取或保存追剧记录失败")
 	}
 	group.GET("", func(c *gin.Context) {
 		items, err := db.ListTV()
@@ -99,33 +74,6 @@ func MountTV(router *gin.Engine, db *store.Store, service *tv.Service, replaceme
 			return
 		}
 		c.JSON(200, items)
-	})
-	group.POST("", func(c *gin.Context) {
-		d, ok := bind(c)
-		if !ok {
-			return
-		}
-		sub, err := db.CreateTV(d)
-		if err != nil {
-			failure(c, err)
-			return
-		}
-		service.Wake()
-		_ = db.RecordLog("追剧", "INFO", "添加追剧订阅《"+d.Title+"》")
-		c.JSON(201, sub)
-	})
-	group.PUT("/:id", func(c *gin.Context) {
-		d, ok := bind(c)
-		if !ok {
-			return
-		}
-		sub, err := db.UpdateTV(c.Param("id"), d)
-		if err != nil {
-			failure(c, err)
-			return
-		}
-		service.Wake()
-		c.JSON(200, sub)
 	})
 	group.DELETE("/:id", func(c *gin.Context) {
 		if err := db.DeleteTV(c.Param("id")); err != nil {
@@ -137,7 +85,7 @@ func MountTV(router *gin.Engine, db *store.Store, service *tv.Service, replaceme
 	group.POST("/:id/refresh", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 		defer cancel()
-		sub, err := service.Refresh(ctx, c.Param("id"))
+		sub, err := service.RefreshCalendar(ctx, c.Param("id"))
 		if err != nil {
 			failure(c, err)
 			return

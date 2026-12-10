@@ -2,10 +2,12 @@ package mediaoutput
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"mediahub/internal/download"
@@ -43,6 +45,13 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			byPath[o.Path] = o
 		}
 	}
+	outputPath := func(parts []string) (string, error) {
+		name, err := SafePath(c.OutputDir, parts...)
+		if errors.Is(err, errOutputSymlink) || errors.Is(err, syscall.ENOTDIR) {
+			return "", fmt.Errorf("%w：%s，已停止本次生成", errSTRMConflict, err)
+		}
+		return name, err
+	}
 	visited := map[string]bool{}
 	var walk func(string, []string) error
 	walk = func(id string, parts []string) error {
@@ -63,11 +72,17 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 				return fmt.Errorf("来源文件父目录不匹配")
 			}
 			if file.Directory {
-				if _, e = SafePath(c.OutputDir, append(parts, file.Name)...); e != nil {
+				if _, e = outputPath(append(parts, file.Name)); e != nil {
+					if errors.Is(e, errSTRMConflict) {
+						return e
+					}
 					s.progress(kind, status, file.Name, e, false)
 					continue
 				}
 				if e = walk(file.ID, append(append([]string{}, parts...), file.Name)); e != nil {
+					if errors.Is(e, errSTRMConflict) {
+						return e
+					}
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -80,8 +95,11 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 			}
 			status.Scanned++
 			filename := names[file.ID]
-			local, e := SafePath(c.OutputDir, append(parts, filename)...)
+			local, e := outputPath(append(parts, filename))
 			if e != nil {
+				if errors.Is(e, errSTRMConflict) {
+					return e
+				}
 				s.progress(kind, status, file.Name, e, false)
 				continue
 			}
@@ -113,20 +131,43 @@ func (s *Service) generate(ctx context.Context, c Config, status *Status) error 
 				o.Scraped = old.Scraped
 				o.ScrapeAttempted = old.ScrapeAttempted
 			}
-			body := strings.TrimRight(c.BaseURL, "/") + "/api/stream/" + drive + "/" + file.ID + "?token=" + s.Store.OutputToken(o) + "\n"
-			created, e := writeSTRM(local, []byte(body))
+			signedRoute := func(output Output) string {
+				return "/api/stream/" + drive + "/" + output.File.ID + "?token=" + s.Store.OutputToken(output)
+			}
+			previousRoute, retiredID := "", ""
+			if old, ok := byPath[local]; ok && old.STRMReady && old.AccountID == account {
+				if old.File.ID == file.ID {
+					previousRoute = signedRoute(old)
+				} else if old.File.ParentID == file.ParentID {
+					replaced, err := s.Store.OrganizedReplacement(account, file.ParentID, old.File.ID, file.ID)
+					if err != nil {
+						return err
+					}
+					if replaced {
+						previousRoute, retiredID = signedRoute(old), old.File.ID
+					}
+				}
+			}
+			created, e := writeSTRM(local, c.BaseURL, signedRoute(o), previousRoute)
+			if errors.Is(e, errSTRMConflict) {
+				return e
+			}
 			o.STRMReady = e == nil
 			if e != nil {
 				o.Error = e.Error()
 			}
-			if saveErr := s.Store.SaveOutput(o); saveErr != nil {
+			if saveErr := s.Store.SaveGeneratedOutput(o, retiredID); saveErr != nil {
 				return saveErr
 			}
 			s.progress(kind, status, file.Name, e, created)
 		}
 		return nil
 	}
-	return walk(c.SourceID, nil)
+	err = walk(c.SourceID, nil)
+	if errors.Is(err, errSTRMConflict) {
+		status.Failed++
+	}
+	return err
 }
 
 // Assign the usual stem.strm to one video per stem. Keep its existing owner

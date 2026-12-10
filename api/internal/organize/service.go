@@ -13,6 +13,7 @@ import (
 )
 
 type Repository interface {
+	OrganizeSchedule() (Schedule, error)
 	ReadSecret(string, string) (string, error)
 	OrganizeRules() ([]Rule, error)
 	OrganizeRule(string) (Rule, error)
@@ -23,6 +24,7 @@ type Repository interface {
 	SaveOrganizePlan(Plan) error
 	OrganizeRan(string, string) (bool, error)
 	OrganizeLookup(string) Lookup
+	QuarkSavedItems(account, inboxID string) ([]TransferReceipt, error)
 }
 type Service struct {
 	Quark   bool
@@ -77,6 +79,12 @@ func (s *Service) gateway(ctx context.Context, account string) (pan115.FileGatew
 	}
 	return traced, nil
 }
+func (s *Service) drive() string {
+	if s.Quark {
+		return "quark"
+	}
+	return "115"
+}
 func (s *Service) Preview(ctx context.Context, id string) (Plan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -115,7 +123,14 @@ func (s *Service) preview(ctx context.Context, id, date string, execute bool) (P
 		}
 		return b, err
 	}
-	p, e := Preview(ctx, g, r, lookupFile)
+	var receipts []TransferReceipt
+	if s.Quark {
+		receipts, e = s.Store.QuarkSavedItems(r.AccountID, r.SourceID)
+		if e != nil {
+			return Plan{}, e
+		}
+	}
+	p, e := preview(ctx, g, r, lookupFile, nil, false, receipts, lookup)
 	if e != nil {
 		s.trace("整理检测失败 rule=%s elapsed=%s reason=%q", r.ID, time.Since(started).Round(time.Millisecond), e.Error())
 		return p, e
@@ -147,6 +162,17 @@ func (s *Service) Start(id string) (Plan, error) {
 	r, e := s.Store.OrganizeRule(p.Rule.ID)
 	if e != nil {
 		return p, e
+	}
+	schedule, err := s.Store.OrganizeSchedule()
+	if err != nil {
+		return p, err
+	}
+	drive := "115"
+	if strings.HasPrefix(r.AccountID, "quark:") {
+		drive = "quark"
+	}
+	if !schedule.Drives.Selected(drive) {
+		return p, fmt.Errorf("此网盘未勾选整理")
 	}
 	if r.Version != p.Rule.Version || r.AccountID != p.Rule.AccountID {
 		return p, ErrConflict
@@ -216,6 +242,12 @@ func (s *Service) Run(ctx context.Context, report func(string)) {
 				count++
 			}
 		}
+		if count > 0 {
+			schedule, err := s.Store.OrganizeSchedule()
+			if err != nil || !schedule.Drives.Selected(s.drive()) {
+				count = 0
+			}
+		}
 		if activeErr == nil && count > 0 && ctx.Err() == nil {
 			s.trace("整理计划尚未完成 active_plans=%d，立即继续，不等待分钟调度", count)
 			if e != nil {
@@ -248,6 +280,10 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	schedule, e := s.Store.OrganizeSchedule()
+	if e != nil || !schedule.Drives.Selected(s.drive()) {
+		return e
+	}
 	rules, e := s.Store.OrganizeRules()
 	if e != nil {
 		return e
@@ -264,6 +300,9 @@ func (s *Service) tick(ctx context.Context, manual bool) error {
 	for _, r := range rules {
 		if strings.HasPrefix(r.AccountID, "quark:") != s.Quark || s.Quark && r.TargetID == "" {
 			continue
+		}
+		if r.Simple {
+			r.Cron, r.DailyAt, r.Enabled = schedule.Cron, "", schedule.Cron != ""
 		}
 		date := DueSlot(r, now)
 		force := manual && r.Simple
@@ -492,7 +531,9 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 	if e != nil {
 		return pan115.SafeError(e)
 	}
-	if s.Quark {
+	// A confirmed episode uses the same resumable replacement as 115.
+	// Ambiguous identities on Quark still need manual conflict resolution.
+	if s.Quark && !(a.Media.Type == "tv" && a.Media.Provider == "tmdb" && a.Media.ProviderID != "" && len(a.Media.Episodes) == 1) {
 		for _, other := range list {
 			if other.ID != f.ID && (strings.EqualFold(other.Name, a.TargetName) || sameEdition(a, other)) {
 				a.State = "conflict"
@@ -576,7 +617,7 @@ func (s *Service) execute(ctx context.Context, g pan115.FileGateway, p *Plan, in
 				if current.ID == old.ID && !current.Directory {
 					remover, ok := g.(interface{ DeleteFile(string) error })
 					if !ok {
-						return fmt.Errorf("115 文件替换不可用")
+						return fmt.Errorf("当前网盘不支持文件替换")
 					}
 					if err := remover.DeleteFile(old.ID); err != nil {
 						return pan115.SafeError(err)

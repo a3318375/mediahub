@@ -186,3 +186,54 @@ func TestRenameAcknowledgementWithoutData(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecycleReplacedFileChecksIdentityAndReceipt(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		client, err := New("example=value")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent, confirmed bool
+		client.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			var raw string
+			switch r.URL.Path {
+			case "/1/clouddrive/file/info":
+				if r.URL.Query().Get("fid") != "old" {
+					t.Fatal("wrong file id")
+				}
+				raw = `{"code":0,"data":{"fid":"old","file_name":"Show.mkv","pdir_fid":"target","dir":false}}`
+				if directory {
+					raw = `{"code":0,"data":{"fid":"old","file_name":"folder","pdir_fid":"target","dir":true}}`
+				}
+			case "/1/clouddrive/file/delete":
+				var body struct {
+					IDs    []string `json:"filelist"`
+					Action int      `json:"action_type"`
+				}
+				if directory || json.NewDecoder(r.Body).Decode(&body) != nil || body.Action != 1 || len(body.IDs) != 1 || body.IDs[0] != "old" {
+					t.Fatal("unexpected recycle request")
+				}
+				sent = true
+				raw = `{"code":0,"data":{"task_id":"job"}}`
+			case "/1/clouddrive/task":
+				if !sent || r.URL.Query().Get("task_id") != "job" {
+					t.Fatal("unexpected task")
+				}
+				confirmed = true
+				raw = `{"code":0,"data":{"status":2}}`
+			case "/1/clouddrive/file/sort":
+				if !confirmed || r.URL.Query().Get("pdir_fid") != "target" {
+					t.Fatal("unexpected verification")
+				}
+				raw = `{"code":0,"data":{"list":[]},"metadata":{"_total":0}}`
+			default:
+				t.Fatal("unexpected endpoint", r.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})
+		err = client.Files(context.Background()).DeleteFile("old")
+		if (err != nil) != directory || sent == directory || confirmed == directory {
+			t.Fatalf("directory %t, sent %t, confirmed %t, err %v", directory, sent, confirmed, err)
+		}
+	}
+}

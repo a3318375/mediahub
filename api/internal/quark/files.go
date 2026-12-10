@@ -104,13 +104,40 @@ func (f *Files) RenameFile(id, name string) error {
 }
 func (f *Files) MoveFile(id, parent string) error {
 	body := map[string]any{"action_type": 1, "filelist": []string{id}, "exclude_fids": []string{}, "to_pdir_fid": parent}
+	return f.fileOperation("file/move", body)
+}
+
+func (f *Files) DeleteFile(id string) error {
+	file, err := f.GetFile(id)
+	if err != nil {
+		return err
+	}
+	if file.Directory {
+		return safe(errors.New("仅允许将旧版文件移入回收站"))
+	}
+	if err := f.fileOperation("file/delete", map[string]any{"action_type": 1, "filelist": []string{id}, "exclude_fids": []string{}}); err != nil {
+		return err
+	}
+	remaining, err := f.ListFiles(file.ParentID)
+	if err != nil {
+		return err
+	}
+	for _, current := range remaining {
+		if current.ID == id {
+			return safe(errors.New("旧版文件仍在目标目录，等待重试"))
+		}
+	}
+	return nil
+}
+
+func (f *Files) fileOperation(endpoint string, body map[string]any) error {
 	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
 	var task struct {
 		ID     string `json:"task_id"`
 		Finish bool   `json:"finish"`
 	}
-	_, err := f.client.request(ctx, drive+"file/move", nil, body, &task)
+	_, err := f.client.request(ctx, drive+endpoint, nil, body, &task)
 	if err != nil || task.Finish || task.ID == "" {
 		return safe(err)
 	}

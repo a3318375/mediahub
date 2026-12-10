@@ -63,6 +63,44 @@ func TestDeleteTransferRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A legacy calendar entry and the same show saved to both drives keep
+	// one first-transfer date; unfinished attempts cannot create that date.
+	if sub.RecordedAt != "" {
+		t.Fatal("queued transfer appeared on the calendar")
+	}
+	next.State = "completed"
+	if err = s.SaveDownload(next); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.ListTV()
+	if err != nil || len(entries) != 1 || entries[0].RecordedAt == "" || entries[0].ID != sub.ID {
+		t.Fatalf("first transfer did not reuse legacy record: %+v, %v", entries, err)
+	}
+	at := entries[0].RecordedAt
+	reserved, err := s.ReserveQuarkTransfer("other", "share", "inbox", "inbox-id", false, false, request.Reference)
+	if err != nil || !reserved {
+		t.Fatalf("reserve: %v %v", reserved, err)
+	}
+	if err = s.UpdateQuarkTransfer("other", "share", "submitting", "", QuarkTransfer{State: "running", TaskID: "task"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.UpdateQuarkTransfer("other", "share", "running", "task", QuarkTransfer{State: "completed", TaskID: "task"}, []string{"fid"}); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := s.QuarkSavedItems("quark:other", "inbox-id")
+	if err != nil || len(receipts) != 1 || len(receipts[0].IDs) != 1 || receipts[0].IDs[0] != "fid" || receipts[0].Media.ProviderID != "10" {
+		t.Fatalf("missing receipt: %+v %v", receipts, err)
+	}
+	for _, scope := range [][2]string{{"quark:wrong", "inbox-id"}, {"quark:other", "unrelated"}} {
+		other, err := s.QuarkSavedItems(scope[0], scope[1])
+		if err != nil || len(other) != 0 {
+			t.Fatalf("cross-scope receipt: %+v %v", other, err)
+		}
+	}
+	entries, err = s.ListTV()
+	if err != nil || len(entries) != 1 || entries[0].RecordedAt != at {
+		t.Fatalf("duplicate transfer changed calendar: %+v, %v", entries, err)
+	}
 	request.Reference = download.Reference{Source: "tv_replacement", SourceID: sub.ID}
 	replacement, _, err := s.CreateDownload("account", "share:replacement", request)
 	if err != nil {

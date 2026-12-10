@@ -126,6 +126,10 @@ func Validate(r *Request) (string, error) {
 	if !pan115.ValidDirectory(r.DirectoryID) || r.DirectoryID == "0" {
 		return "", fmt.Errorf("请选择具体的 115 下载目录 ID")
 	}
+	// Older agent instructions used "search" for ordinary media search downloads.
+	if r.Reference.Source == "search" {
+		r.Reference.Source = "media_search"
+	}
 	if r.Reference.Source == "" {
 		r.Reference.Source = "manual"
 	}

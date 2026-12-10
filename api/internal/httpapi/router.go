@@ -34,6 +34,7 @@ type API struct {
 	background      *taskgroup.Group
 	animeSource     *anime.Service
 	organizer       *organize.Service
+	quarkOrganizer  *organize.Service
 	downloads       *download.Service
 	animeUpdater    *animesync.Updater
 	quarkSettingsMu sync.Mutex

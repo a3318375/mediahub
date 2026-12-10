@@ -211,3 +211,19 @@ CREATE TABLE IF NOT EXISTS quark_transfers (
  updated_at INTEGER NOT NULL,
  PRIMARY KEY(account_key, share_id)
 );
+CREATE TABLE IF NOT EXISTS quark_transfer_references (
+ account_key TEXT NOT NULL,
+ share_id TEXT NOT NULL,
+ data TEXT NOT NULL,
+ PRIMARY KEY(account_key, share_id),
+ FOREIGN KEY(account_key, share_id) REFERENCES quark_transfers(account_key, share_id)
+);
+CREATE TABLE IF NOT EXISTS quark_saved_items (
+ account_key TEXT NOT NULL,
+ task_id TEXT NOT NULL,
+ inbox_id TEXT NOT NULL,
+ file_ids TEXT NOT NULL,
+ media TEXT NOT NULL,
+ PRIMARY KEY(account_key, task_id, inbox_id, media)
+);
+CREATE INDEX IF NOT EXISTS idx_quark_saved_inbox ON quark_saved_items(account_key, inbox_id);

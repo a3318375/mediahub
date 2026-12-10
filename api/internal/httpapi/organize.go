@@ -31,23 +31,10 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 		c.JSON(200, gin.H{"items": items})
 	})
 	v1.POST("/organize/run", func(c *gin.Context) {
-		rule, err := a.store.SimpleOrganizeRule()
-		if err != nil {
-			fail(c, 422, "请先在全局设置中配置整理目录")
+		if err := a.triggerOrganize("115"); err != nil {
+			fail(c, 422, err.Error())
 			return
 		}
-		cookie, err := a.store.ReadSecret("115", "115.cookie")
-		if err != nil {
-			fail(c, 503, "读取 115 凭据失败")
-			return
-		}
-		account, err := pan115.AccountID(cookie)
-		if err != nil || account != rule.AccountID {
-			fail(c, 422, "115 账号与整理配置不匹配，请检查全局设置")
-			return
-		}
-		a.organizer.Trigger()
-		a.store.NotifyProcessing()
 		c.JSON(202, gin.H{"message": "已触发全局整理任务，使用全局设置中的目录与规则。"})
 	})
 	v1.GET("/organize/config", func(c *gin.Context) {
@@ -66,11 +53,11 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 	v1.PUT("/organize/config", a.requireUser(), func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 		var body struct {
-			Cron     string `json:"cron"`
-			SourceID string `json:"sourceId"`
-			TargetID string `json:"targetId"`
-			DailyAt  string `json:"dailyAt"`
-			Enabled  bool   `json:"enabled"`
+			Cron     *string `json:"cron"`
+			SourceID string  `json:"sourceId"`
+			TargetID string  `json:"targetId"`
+			DailyAt  string  `json:"dailyAt"`
+			Enabled  bool    `json:"enabled"`
 		}
 		if c.ShouldBindJSON(&body) != nil {
 			fail(c, 400, "目录设置格式无效")
@@ -78,8 +65,10 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 		}
 		a.credentialMu.Lock()
 		defer a.credentialMu.Unlock()
-		r := organize.Rule{Name: "媒体整理", Simple: true, SourceID: body.SourceID, TargetID: body.TargetID, Cron: body.Cron, DailyAt: body.DailyAt, Enabled: body.Enabled, Recursive: true, TypeHint: "auto", KeepQuality: true}
-		r.Cron = strings.TrimSpace(r.Cron)
+		r := organize.Rule{Name: "媒体整理", Simple: true, SourceID: body.SourceID, TargetID: body.TargetID, DailyAt: body.DailyAt, Enabled: body.Enabled, Recursive: true, TypeHint: "auto", KeepQuality: true}
+		if body.Cron != nil {
+			r.Cron = strings.TrimSpace(*body.Cron)
+		}
 		if r.Cron == "" && body.DailyAt != "" {
 			r.Cron = organize.CronExpression(r)
 		}
@@ -109,6 +98,9 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 		old, e := a.store.SimpleOrganizeRule()
 		if e == nil {
 			r.ID = old.ID
+			if body.Cron == nil && body.DailyAt == "" && r.AccountID == old.AccountID {
+				r.Cron, r.DailyAt, r.Enabled, r.ScheduleError = old.Cron, old.DailyAt, old.Enabled, old.ScheduleError
+			}
 		} else if !errors.Is(e, organize.ErrNotFound) {
 			fail(c, 500, "读取整理设置失败")
 			return
@@ -233,4 +225,38 @@ func (a *API) mountOrganize(v1 *gin.RouterGroup) {
 		}
 		c.JSON(200, gin.H{"saved": true})
 	})
+}
+
+func (a *API) triggerOrganize(drive string) error {
+	schedule, err := a.store.OrganizeSchedule()
+	if err != nil {
+		return err
+	}
+	if !schedule.Drives.Selected(drive) {
+		return errors.New("此网盘未勾选整理")
+	}
+	if drive == "quark" {
+		rule, err := a.store.QuarkOrganizeRule()
+		client, e := a.quarkClient()
+		if err != nil || e != nil || rule.SourceID == "" || rule.TargetID == "" || rule.AccountID != client.AccountID() {
+			return errors.New("请先为当前夸克账号配置整理目录")
+		}
+		a.quarkOrganizer.Trigger()
+	} else {
+		rule, err := a.store.SimpleOrganizeRule()
+		if err != nil || rule.SourceID == "" || rule.TargetID == "" {
+			return errors.New("请先为 115 配置整理目录")
+		}
+		cookie, e := a.store.ReadSecret("115", "115.cookie")
+		if e != nil {
+			return errors.New("读取 115 凭据失败")
+		}
+		account, e := pan115.AccountID(cookie)
+		if e != nil || account != rule.AccountID {
+			return errors.New("115 账号与整理配置不匹配，请检查全局设置")
+		}
+		a.organizer.Trigger()
+	}
+	a.store.NotifyProcessing()
+	return nil
 }

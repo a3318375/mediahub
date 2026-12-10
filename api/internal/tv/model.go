@@ -61,6 +61,7 @@ type Subscription struct {
 	NextCheckAt       string        `json:"nextCheckAt"`
 	LastError         string        `json:"lastError"`
 	MetadataError     string        `json:"metadataError"`
+	RecordedAt        string        `json:"recordedAt,omitempty"`
 	CreatedAt         string        `json:"createdAt"`
 	Revision          int           `json:"revision"`
 	MetadataCheckedAt string        `json:"metadataCheckedAt"`
@@ -79,6 +80,20 @@ func SourceOf(d Draft) string {
 }
 
 var tmdbIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,11}$`)
+
+// CalendarEntry accepts a media-search result with an identified TMDB show.
+// Its ID is stable across drives and seasons.
+func CalendarEntry(ref download.Reference, at string) (Subscription, bool) {
+	m := ref.Media
+	if (ref.Source != "media_search" && ref.Source != "search") || m.Type != "tv" || m.Provider != "tmdb" || !tmdbIDPattern.MatchString(m.ProviderID) || strings.TrimSpace(m.Title) == "" {
+		return Subscription{}, false
+	}
+	return Subscription{
+		ID: "tmdb-" + m.ProviderID + "-s0", Draft: Draft{TMDBID: m.ProviderID, Title: strings.TrimSpace(m.Title)},
+		Revision: 1, Episodes: []Episode{}, Resources: []Candidate{}, CreatedAt: at, RecordedAt: at,
+	}, true
+}
+
 var channelPattern = regexp.MustCompile(`^[a-zA-Z0-9_]{1,32}$`)
 var sourcePattern = regexp.MustCompile(`^(plugin|tg):[a-z0-9_-]{1,64}$`)
 

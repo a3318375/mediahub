@@ -1,178 +1,20 @@
-import {scheduleRequest} from './schedule-request';
-import {Calendar} from './schedule-calendar'
-import { Button, ConfirmDeleteDialog, Dialog, DialogContent, Input, SearchField, Select, SegmentedControl, Switch } from './controls';
 import { useEffect, useState } from 'react';
-import { CalendarDays, Ellipsis, Pause, Pencil, Play, Plus, RefreshCw, Star, Trash2, Tv } from 'lucide-react';
+import { CalendarDays, RefreshCw, Trash2, Tv } from 'lucide-react';
 import { Card } from '@/components/ui/card';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Progress } from '@/components/ui/progress';
-import { is115ShareURL } from '@/lib/download-api';
-import type { TV, TVDraft } from './lib/media-service';
-import { safeResourceURL } from '@/lib/resource-search';
-import { imageUrl, requestError, type LiveApi } from './live-api';
-import { ResourceDownload } from './live-download';
 import { CatalogArtwork } from './catalog';
-import { dayKey, includes, type Media } from './model';
-import { beijingToday } from './model';
-import { NoResults, PageHeading, Status } from './ui';
+import { Button, ConfirmDeleteDialog, SearchField } from './controls';
+import type { TV } from './lib/media-service';
+import { imageUrl, requestError, type LiveApi } from './live-api';
+import { beijingToday, dayKey, includes, type Media } from './model';
+import { Calendar } from './schedule-calendar';
+import { scheduleRequest } from './schedule-request';
+import { NoResults, PageHeading } from './ui';
 
-const qualities = [{ value: 'any', label: '不限' }, { value: '4k', label: '4K / 2160P / UHD' }, { value: '1080', label: '1080P' }];
-function generatedRule(title: string, quality: string) {
-  const name = title.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const condition = quality === '4k' ? '(?=.*(?:4K|2160P|UHD))' : quality === '1080' ? '(?=.*1080P)' : '';
-  return `(?i)^(?=.*${name})${condition}.*$`;
-}
-
-function sourceNames(input: string, plugins: boolean) {
-  const values = [...new Set(input.split(/[,，\s]+/).filter(Boolean).map(raw => {
-    const telegram = /^(?:https?:\/\/)?t\.me\/(?:s\/)?([a-z0-9_]+)(?:\/\d+)?\/?(?:\?.*)?$/i.exec(raw);
-    const name = telegram?.[1] ?? raw.replace(/^@/, '');
-    if (!plugins) {
-      if (!/^[a-z0-9_]{1,32}$/i.test(name)) throw new Error('请输入公开频道用户名或 t.me 链接。');
-      return name.toLowerCase();
-    }
-    const value = telegram || raw.startsWith('@') ? 'tg:' + name : name.includes(':') ? name : 'plugin:' + name;
-    if (!/^(plugin|tg):[a-z0-9_-]{1,64}$/i.test(value)) throw new Error('请输入插件名或公开频道链接。');
-    return value.toLowerCase();
-  }))];
-  if (values.length > 20) throw new Error('最多可添加 20 个来源。');
-  return values;
-}
-
-export function LiveTVEditor({ api, value, close, saved }: {
-  api: LiveApi; value: TV | TVDraft; close: () => void; saved: (item: TV) => void;
-}) {
-  const id = 'id' in value ? value.id : undefined;
-  const [draft, setDraft] = useState<TVDraft>({ ...value, match: value.match || generatedRule(value.title, 'any') });
-  const [quality, setQuality] = useState(/2160|4k|uhd/i.test(value.match) ? '4k' : /1080/i.test(value.match) ? '1080' : 'any');
-  const [channels, setChannels] = useState(value.channels?.join(', ') ?? '');
-  const [sources, setSources] = useState(value.sources?.join(', ') ?? '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function save() {
-    if (busy) return;
-    setBusy(true); setError('');
-    try {
-	  if (!draft.match.trim()) throw new Error('请填写资源匹配正则，所有来源都必须符合此规则。');
-      const parsedChannels = draft.source === 'tg' ? sourceNames(channels, false) : [];
-      if (draft.source === 'tg' && !parsedChannels.length) throw new Error('请至少添加一个公开频道。');
-      const item = await api.saveTV({
-        ...draft, channels: parsedChannels, sources: draft.source === 'pansou' ? sourceNames(sources, true) : draft.sources,
-      }, id);
-      saved(item);
-    } catch (reason) { setError(requestError(reason)); }
-    finally { setBusy(false); }
-  }
-  return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
-    <DialogContent title={id ? '编辑追剧规则' : '订阅此剧'}
-      description={value.title + ' · ' + (value.season ? '第 ' + value.season + ' 季' : '全部季度 · 持续跟踪新季度')}>
-      <form className="stack" onSubmit={event => { event.preventDefault(); void save(); }}>
-        <SegmentedControl label="资源来源" value={draft.source} options={[{ value: 'pansou', label: 'PanSou' }, { value: 'tg', label: 'TG 公开频道' }]}
-          onValueChange={source => { if (!busy) setDraft(current => ({ ...current, source: source as TVDraft['source'] })); }} />
-        {draft.source === 'tg' ? <Input label="公开频道" value={channels} disabled={busy} onChange={event => setChannels(event.target.value)} placeholder="公开频道用户名或 t.me 链接" required />
-          : <Input label="优先来源（可选）" value={sources} disabled={busy} onChange={event => setSources(event.target.value)} placeholder="插件名或公开频道链接" />}
-        <small className="muted">{draft.source === 'pansou'
-          ? '多个来源用逗号或空格分隔。符合正则时按填写顺序优先选择，未命中则从全局来源补选；留空时使用全局来源。'
-          : '多个频道用逗号或空格分隔，只搜索填写的公开频道，所有结果仍须符合正则。'}</small>
-        <Select label="清晰度" value={quality} options={qualities} disabled={busy} onValueChange={next => {
-          setQuality(next); setDraft(current => ({ ...current, match: generatedRule(current.title, next) }));
-        }} />
-        <details className="rule-disclosure"><summary>高级规则</summary><div className="stack">
-          <Input label="资源匹配正则（必填）" value={draft.match} disabled={busy} onChange={event => setDraft({ ...draft, match: event.target.value })} />
-          <small className="muted">先匹配正则并排除不需要的资源，再按优先来源选择；同等条件下 115 优先、磁力兜底。</small>
-          <Input label="排除正则" value={draft.exclude} disabled={busy} onChange={event => setDraft({ ...draft, exclude: event.target.value })} />
-          <Switch label="启用订阅" checked={draft.enabled} disabled={busy} onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
-        </div></details>
-        {error && <p role="alert">{error}</p>}
-        <div className="row form-actions">
-          <Button variant="secondary" disabled={busy} onClick={close}>取消</Button>
-          <Button type="submit" disabled={busy}>{busy ? '正在保存…' : '保存订阅'}</Button>
-        </div>
-      </form>
-    </DialogContent>
-  </Dialog>;
-}
-
-type TVResource = TV['resources'][number];
-const episodeLabel = (season: number, episode: number) => `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-const seasonOf = (item: TV, season?: number) => season || item.season || 1;
-
-function coversEpisode(item: TV, resource: TVResource, episode: TV['episodes'][number]) {
-  return seasonOf(item, resource.season) === seasonOf(item, episode.season) &&
-    (resource.episode === episode.number || Boolean(resource.collectionEnd && episode.number <= resource.collectionEnd));
-}
+const beijingDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 function seriesMedia(item: TV): Media {
   return { id: `tmdb:tv:${item.tmdbId}`, title: item.title, poster: imageUrl(item.poster),
     score: item.rating ?? 0, kind: '剧集', original: '', year: 0, genre: '', region: '', duration: '', summary: '', cast: [] };
-}
-
-function TVRating({ api, item }: { api: LiveApi; item: TV }) {
-  const [lookup, setLookup] = useState<{id:string;value:number}>();
-  const rating=item.rating || (lookup?.id===item.tmdbId ? lookup.value : 0);
-  useEffect(() => {
-    if (item.rating) return;
-    const controller = new AbortController();
-    api.detail({ source: 'tmdb', sourceId: item.tmdbId, mediaType: 'tv' }, controller.signal)
-      .then(detail => { if (!controller.signal.aborted) setLookup({id:item.tmdbId,value:detail.ratings?.find(r => r.source === 'tmdb')?.value ?? 0}); }).catch(() => {});
-    return () => controller.abort();
-  }, [api, item.tmdbId, item.rating]);
-  return rating > 0 && <span className="inline-flex items-center gap-1 tabular-nums" aria-label={`TMDB 评分 ${rating.toFixed(1)}`}>
-    <Star className="size-3.5" aria-hidden="true" />{rating.toFixed(1)}
-  </span>;
-}
-
-export function SeriesCard({ api, item, busy, onOpen, onEdit, onToggle, onRefresh, onRemove }: {
-  api: LiveApi; item: TV; busy: boolean; onOpen: (item: Media) => void;
-  onEdit: () => void; onToggle: () => void; onRefresh: () => void; onRemove: () => void;
-}) {
-  const media = seriesMedia(item);
-  const episodes = item.episodes ?? [];
-  const found = episodes.filter(ep => item.resources?.some(r => coversEpisode(item, r, ep))).length;
-  const status = item.enabled ? '追踪中' : '已暂停';
-  return <li>
-    <Card size="sm" className="relative grid h-full grid-cols-[auto_minmax(0,1fr)] gap-3 rounded-xl p-3 shadow-none sm:gap-4">
-      <div className="grid aspect-[2/3] w-24 place-items-center self-start overflow-hidden rounded-md bg-muted text-muted-foreground sm:w-28">
-        <CatalogArtwork src={media.poster} api={api} lazy className="size-full object-cover"
-          fallback={<Tv className="size-6" aria-hidden="true" />} />
-      </div>
-      <div className="flex min-w-0 flex-col py-1">
-        <div className="flex items-center justify-between gap-1">
-          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span aria-hidden="true" className={`size-1.5 rounded-full ${item.enabled ? 'bg-(--success)' : 'bg-muted-foreground'}`} />{status}
-          </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="relative z-10 -my-1 text-muted-foreground" />}
-              id={`series-menu-${item.id}`} disabled={busy} aria-label={`管理《${item.title}》订阅`}><Ellipsis /></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuItem onClick={onEdit}><Pencil />编辑订阅</DropdownMenuItem>
-              <DropdownMenuItem onClick={onToggle}>{item.enabled ? <Pause /> : <Play />}{item.enabled ? '暂停追踪' : '恢复追踪'}</DropdownMenuItem>
-              <DropdownMenuItem onClick={onRefresh}><RefreshCw />检查更新</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onClick={onRemove}><Trash2 />删除订阅</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <h3 className="mt-2 text-base leading-snug font-semibold">
-          <a className="line-clamp-2 break-words rounded-sm after:absolute after:inset-0 hover:underline focus-visible:underline"
-            href={`/discover/calendar?work=${encodeURIComponent(media.id)}`} onClick={event => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault(); onOpen(media);
-            }}>{item.title}</a>
-        </h3>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span>{item.season ? `第 ${item.season} 季` : '全部季度'}</span><TVRating api={api} item={item} />
-        </div>
-        <div className="mt-auto space-y-2 pt-4 text-xs text-muted-foreground">
-          {episodes.length ? <>
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2"><span>已发现</span>
-              <span className="tabular-nums"><strong className="font-medium text-foreground">{found}</strong> / {episodes.length} 集</span></div>
-            <Progress aria-label="已发现集数" max={episodes.length} value={found} />
-          </> : <span>集数待定</span>}
-        </div>
-      </div>
-    </Card>
-  </li>;
 }
 
 export function LiveSeriesCalendar({ api, discover, notify, onOpen }: {
@@ -183,16 +25,12 @@ export function LiveSeriesCalendar({ api, discover, notify, onOpen }: {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
   const [showCalendar, setShowCalendar] = useState(false);
   const [today] = useState(beijingToday);
   const [selected, setSelected] = useState(today);
-  const [eventDate, setEventDate] = useState('');
-  const [edit, setEdit] = useState<TV>();
   const [remove, setRemove] = useState<TV>();
   const [removeError, setRemoveError] = useState('');
   const [busy, setBusy] = useState('');
-  const [download, setDownload] = useState<{ item: TV; resource: TVResource }>();
 
   useEffect(() => scheduleRequest(() => {
     const controller = new AbortController();
@@ -205,109 +43,77 @@ export function LiveSeriesCalendar({ api, discover, notify, onOpen }: {
     return () => controller.abort();
   }), [api, revision]);
 
-  const visible = items.filter(item => includes(item.title, query) && (filter === 'all' || item.enabled === (filter === 'active')));
-  const events = new Map<string, { item: TV; episode: TV['episodes'][number]; label: string; status: string; resources: TVResource[] }[]>();
-  for (const item of items) {
-    for (const episode of item.episodes ?? []) {
-      if (!episode.airDate) continue;
-      const season = seasonOf(item, episode.season);
-      const resources = (item.resources ?? []).filter(resource => coversEpisode(item, resource, episode));
-      const label = episodeLabel(season, episode.number);
-      const status = resources.length ? '资源已找到' : !item.enabled ? '订阅暂停' : episode.airDate > dayKey(today) ? '待播出' : '待搜资源';
-      const day = events.get(episode.airDate) ?? [];
-      day.push({ item, episode, label, status, resources });
-      events.set(episode.airDate, day);
-    }
-  }
-
-  function update(item: TV) { setItems(current => current.map(previous => previous.id === item.id ? item : previous)); }
-  function editItem(item: TV) { setEventDate(''); setEdit(item); }
-  async function action(item: TV, type: 'refresh' | 'toggle' | 'remove') {
+  async function action(item: TV, removeItem = false) {
     if (busy || loading) return;
     setBusy(item.id); setError(''); setRemoveError('');
     try {
-      if (type === 'remove') {
+      if (removeItem) {
         await api.removeTV(item.id);
         setItems(current => current.filter(entry => entry.id !== item.id));
         setRemove(undefined);
-        notify(`已删除《${item.title}》的追剧订阅。`);
+        notify(`已从日历移除《${item.title}》。`);
       } else {
-        update(type === 'refresh' ? await api.refreshTV(item.id) : await api.saveTV({ ...item, enabled: !item.enabled }, item.id));
+        const updated = await api.refreshTV(item.id);
+        setItems(current => current.map(entry => entry.id === item.id ? updated : entry));
+        notify(`已更新《${item.title}》的播出日期。`);
       }
     } catch (reason) {
-      if (type === 'remove') setRemoveError(requestError(reason));
+      if (removeItem) setRemoveError(requestError(reason));
       else setError(requestError(reason));
-    }
-    finally { setBusy(''); }
+    } finally { setBusy(''); }
   }
-  function resourceList(item: TV, resources: TVResource[]) {
-    return resources.length ? <ul className="anime-resources">{resources.map((resource, index) => {
-      const url = safeResourceURL(resource.url);
-      return <li className="series-resource" key={resource.url + ':' + index}>
-        <strong>{episodeLabel(seasonOf(item, resource.season), resource.episode)}{resource.collectionEnd ? '–' + resource.collectionEnd : ''} · {resource.title}</strong>
-        <div className="row">
-          {url && !/^magnet:/i.test(url) && <a className="catalog-source-link" href={url} target="_blank" rel="noopener noreferrer">打开资源</a>}
-          {resource.password && <small className="muted">提取码 {resource.password}</small>}
-          {(/^magnet:\?/i.test(resource.url) || is115ShareURL(resource.url)) && <Button size="sm" variant="secondary"
-            onClick={() => { setEventDate(''); setDownload({ item, resource }); }}>下载 / 转存</Button>}
-        </div>
-      </li>;
-    })}</ul> : <p className="muted">尚未找到资源。</p>;
+
+  const visible = items.filter(item => includes(item.title, query));
+  const events = new Map<string, { item: TV; label: string }[]>();
+  function addEvent(date: string, item: TV, label: string) {
+    const day = events.get(date) ?? [];
+    day.push({ item, label });
+    events.set(date, day);
+  }
+  for (const item of visible) {
+    if (item.recordedAt) addEvent(beijingDate.format(new Date(item.recordedAt)), item, '首次转存');
+    for (const ep of item.episodes ?? []) {
+      if (ep.airDate) addEvent(ep.airDate, item, `S${ep.season || item.season || 1}E${ep.number} 播出`);
+    }
   }
 
   return <section className="stack series-library">
-    <PageHeading title="追剧日历" description="管理剧集订阅、播出计划与资源更新。" action={<div className="row">
-      <Button variant="secondary" aria-pressed={showCalendar} onClick={() => setShowCalendar(current => !current)}><CalendarDays size={17} aria-hidden="true" />{showCalendar ? '订阅列表' : '播出日历'}</Button>
-      <Button variant="secondary" disabled={loading || Boolean(busy)} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />刷新</Button>
-      <Button onClick={discover}><Plus size={16} aria-hidden="true" />添加追剧</Button>
+    <PageHeading title="追剧日历" description="转存已识别的电视剧后自动记入日历。打开剧集可搜索新资源。" action={<div className="row">
+      <Button variant="secondary" aria-pressed={showCalendar} onClick={() => setShowCalendar(value => !value)}><CalendarDays size={16} />{showCalendar ? '收起日历' : '查看日历'}</Button>
+      <Button variant="secondary" disabled={loading || Boolean(busy)} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} />刷新列表</Button>
+      <Button onClick={discover}>影视探索</Button>
     </div>} />
     {error && <p role="alert">{error}</p>}
+    <SearchField id="series-search" aria-label="搜索追剧" value={query} onValueChange={setQuery} placeholder="搜索片名" />
     {showCalendar && <section className="panel series-calendar">
-      <Calendar value={selected} locale="zh-CN" weekStartsOn={1} todayDate={today} showToday
-        onChange={date => { setSelected(date); setEventDate(events.has(dayKey(date)) ? dayKey(date) : ''); }}
+      <Calendar value={selected} locale="zh-CN" weekStartsOn={1} todayDate={today} showToday onChange={setSelected}
         dayDetails={date => {
           const day = events.get(dayKey(date));
           if (!day?.length) return;
-          return {
-            label: day.map(event => `${event.item.title} ${event.label} ${event.status}`).join('、'),
-            content: day.map(event => <span key={event.item.id + event.label} className="schedule-event" data-available={Boolean(event.resources.length)}>
-              <strong>{event.item.title}</strong><small>{event.label} · {event.status}</small></span>),
-          };
+          return { label: day.map(event => event.item.title + ' ' + event.label).join('、'),
+            content: day.map(event => <span key={event.item.id + event.label} className="schedule-event"><strong>{event.item.title}</strong><small>{event.label}</small></span>) };
         }} />
-      <p className="muted">播出日期按北京时间展示。</p>
+      {events.get(dayKey(selected))?.map(event => <Button key={event.item.id + event.label} variant="ghost" onClick={() => onOpen(seriesMedia(event.item))}>{event.item.title} · {event.label}</Button>)}
     </section>}
-    <h2 className="text-xl font-semibold">我的追剧</h2>
-    <div className="flex flex-wrap items-center justify-between gap-3"><SegmentedControl label="订阅状态" options={[
-      { value: 'all', label: '全部 ' + items.length }, { value: 'active', label: '追踪中' }, { value: 'paused', label: '已暂停' },
-    ]} value={filter} onValueChange={setFilter} />
-      <SearchField id="series-search" aria-label="搜索追剧" value={query} onValueChange={setQuery} placeholder="搜索追剧" />
-    </div>
-    {loading ? <p role="status">正在读取追剧订阅…</p> : visible.length ? <ul aria-label="追剧订阅" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-4">
-      {visible.map(item => <SeriesCard key={item.id} item={item} api={api} busy={Boolean(busy)} onOpen={onOpen} onEdit={() => editItem(item)}
-        onToggle={() => void action(item, 'toggle')} onRefresh={() => void action(item, 'refresh')}
-        onRemove={() => { setRemoveError(''); setRemove(item); }} />)}
-    </ul> : !error && <NoResults title={items.length ? '没有符合条件的追剧订阅' : '还没有追剧订阅'} description={items.length ? '试试其他片名或订阅状态。' : '可在影视探索的剧集详情中添加订阅。'} />}
-    {edit && <LiveTVEditor api={api} value={edit} close={() => setEdit(undefined)} saved={item => { update(item); setEdit(undefined); notify('已保存追剧规则。'); }} />}
-    {eventDate && <Dialog open onOpenChange={open => { if (!open) setEventDate(''); }}>
-      <DialogContent className="wide-dialog" title={eventDate + ' 播出计划'}>
-        <div className="stack">{events.get(eventDate)?.map(event => <div className="panel stack" key={event.item.id + event.label}>
-          <div className="row"><strong>{event.item.title} · {event.label}</strong><Status tone={event.resources.length ? 'success' : 'neutral'}>{event.status}</Status></div>
-          {event.episode.name && <p>{event.episode.name}</p>}
-          {resourceList(event.item, event.resources)}
-          <div><Button variant="secondary" onClick={() => editItem(event.item)}>编辑订阅规则</Button></div>
-        </div>)}</div>
-      </DialogContent>
-    </Dialog>}
-    {remove && <ConfirmDeleteDialog title="删除追剧订阅？" label="删除订阅" busy={Boolean(busy)} error={removeError}
-      description={`《${remove.title}》会从追剧日历移除并停止追踪。已转存的文件会保留。`}
-      finalFocus={() => document.getElementById(`series-menu-${remove.id}`) ?? document.getElementById('series-search')}
-      onCancel={() => setRemove(undefined)} onConfirm={() => void action(remove, 'remove')} />}
-    {download && <ResourceDownload api={api} close={() => setDownload(undefined)} done={notify} resource={{
-      ...download.resource, reference: {
-        source: 'tv_subscription', sourceId: download.item.id,
-        media: { type: 'tv', title: download.item.title, provider: 'tmdb', providerId: download.item.tmdbId,
-          season: seasonOf(download.item, download.resource.season), episodes: download.resource.collectionEnd ? undefined : [download.resource.episode] },
-      },
-    }} />}
+    {loading ? <p role="status">正在读取追剧记录…</p> : visible.length ? <ul aria-label="追剧记录" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-4">
+      {visible.map(item => <li key={item.id}><Card className="grid h-full grid-cols-[auto_minmax(0,1fr)] gap-3 p-3 shadow-none">
+        <div className="grid aspect-[2/3] w-24 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground">
+          <CatalogArtwork src={imageUrl(item.poster)} api={api} lazy className="size-full object-cover" fallback={<Tv />} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-2">
+          <h2><button className="text-left font-semibold hover:underline" onClick={() => onOpen(seriesMedia(item))}>{item.title}</button></h2>
+          {item.season > 0 && <small>第 {item.season} 季</small>}
+          {item.recordedAt && <small className="muted">首次转存 {beijingDate.format(new Date(item.recordedAt))}</small>}
+          <div className="row mt-auto">
+            <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void action(item)}>更新播出日期</Button>
+            <Button size="icon-sm" variant="ghost" disabled={!!busy} id={'remove-' + item.id} aria-label={'移除' + item.title} onClick={() => { setRemoveError(''); setRemove(item); }}><Trash2 size={15} /></Button>
+          </div>
+        </div>
+      </Card></li>)}
+    </ul> : !error && <NoResults title={items.length ? '没有符合条件的追剧记录' : '还没有追剧记录'} description={items.length ? '试试其他片名。' : '在盘搜中转存一部电视剧后，就能在这里找到它。'} />}
+    {remove && <ConfirmDeleteDialog title="移除追剧记录？" label="移除记录" busy={!!busy} error={removeError}
+      description={`将《${remove.title}》从追剧日历移除。`}
+      finalFocus={() => document.getElementById('remove-' + remove.id) ?? document.getElementById('series-search')}
+      onCancel={() => setRemove(undefined)} onConfirm={() => void action(remove, true)} />}
   </section>;
 }
